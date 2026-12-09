@@ -1,0 +1,1074 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import {
+  PORT,
+  HOST,
+  PUBLIC_DIR,
+  UPLOAD_DIR,
+  MAX_UPLOAD_BYTES,
+  ALLOWED_FILE_TYPES,
+  INLINE_IMAGE_EXTS,
+  ADMIN_KEY,
+  ROLES,
+  STATUSES,
+  MEMBER_STATES,
+  PRIORITIES,
+  isValidRole,
+  isValidPriority,
+  isValidMemberState
+} from './config.js';
+import {
+  verifySecret,
+  verifyAdminKey,
+  hashPassword,
+  verifyPassword,
+  createToken,
+  verifyToken,
+  createAdminToken,
+  verifyAdminToken
+} from './auth.js';
+import {
+  initDb,
+  getRoomById,
+  listPublicRooms,
+  listAdminRooms,
+  createRoom,
+  updateRoom,
+  deleteRoom,
+  adminUpdateMember,
+  adminResetMemberPassword,
+  adminDeleteMember,
+  listMembers,
+  getMemberById,
+  getMemberAuthByName,
+  setMemberPasswordHash,
+  findOrCreateMember,
+  updateMemberProfile,
+  listCards,
+  getCardAccessInfo,
+  getAttachmentOwnerInfo,
+  getAttachmentByStoredName,
+  getCardDetail,
+  createCard,
+  updateCard,
+  acceptCard,
+  deliverCard,
+  reviewCard,
+  handoffCard,
+  deleteCard,
+  addComment,
+  addAttachment,
+  deleteAttachment,
+  listActivities,
+  getNotificationSummary,
+  markNotificationsRead,
+  canAccessChatChannel,
+  listChatMessages,
+  addChatMessage,
+  markChatRead,
+  getChatUnreadSummary
+} from './db.js';
+
+initDb();
+
+// Active SSE clients: Map<clientId, { res, user: { id, room_id, role, name } }>
+const sseClients = new Map();
+
+function getOnlineMembers(roomId = null) {
+  const map = {};
+  for (const { user } of sseClients.values()) {
+    if (roomId && user.room_id !== roomId) continue;
+    map[user.id] = (map[user.id] || 0) + 1;
+  }
+  return map;
+}
+
+function broadcastToRoom(roomId, event, payload) {
+  const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const [id, client] of sseClients.entries()) {
+    if (client.user.room_id !== roomId) continue;
+    try {
+      client.res.write(data);
+    } catch {
+      sseClients.delete(id);
+    }
+  }
+}
+
+function broadcastToRoomMembers(roomId, memberIds, event, payload) {
+  const allowed = new Set(memberIds);
+  const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const [id, client] of sseClients.entries()) {
+    if (client.user.room_id !== roomId || !allowed.has(client.user.id)) continue;
+    try {
+      client.res.write(data);
+    } catch {
+      sseClients.delete(id);
+    }
+  }
+}
+
+function broadcastPresence(roomId) {
+  broadcastToRoom(roomId, 'presence', { onlineMembers: getOnlineMembers(roomId) });
+}
+
+function disconnectRoomClients(roomId) {
+  for (const [id, client] of sseClients.entries()) {
+    if (client.user.room_id !== roomId) continue;
+    try { client.res.end(); } catch {}
+    sseClients.delete(id);
+  }
+}
+
+function disconnectMemberClients(memberId) {
+  for (const [id, client] of sseClients.entries()) {
+    if (client.user.id !== memberId) continue;
+    try { client.res.end(); } catch {}
+    sseClients.delete(id);
+  }
+}
+
+setInterval(() => {
+  for (const [id, client] of sseClients.entries()) {
+    try {
+      client.res.write(': ping\n\n');
+    } catch {
+      sseClients.delete(id);
+    }
+  }
+}, 25000);
+
+function sendJson(res, statusCode, body) {
+  const data = JSON.stringify(body);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(data);
+}
+
+function readBodyBuffer(req, maxBytes = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(Object.assign(new Error('文件或请求体过大'), { statusCode: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJsonBody(req) {
+  const buf = await readBodyBuffer(req, 512 * 1024);
+  if (!buf.length) return {};
+  try {
+    return JSON.parse(buf.toString('utf8'));
+  } catch {
+    throw Object.assign(new Error('JSON 格式错误'), { statusCode: 400 });
+  }
+}
+
+const IMAGE_MIME_EXT = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif'
+};
+
+function detectImageType(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { mime: 'image/png', ext: '.png' };
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: '.jpg' };
+  }
+  if (buf.subarray(0, 4).toString('ascii') === 'GIF8') {
+    return { mime: 'image/gif', ext: '.gif' };
+  }
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return { mime: 'image/webp', ext: '.webp' };
+  }
+  return null;
+}
+
+const STATIC_MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon'
+};
+
+function streamBodyToFile(req, destPath, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(destPath);
+    let total = 0;
+    let settled = false;
+    const headerChunks = [];
+    let headerLen = 0;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      out.destroy();
+      try { fs.unlinkSync(destPath); } catch {}
+      reject(err);
+    };
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.resume();
+        return fail(Object.assign(new Error(`文件过大，单文件上限 ${Math.round(maxBytes / 1024 / 1024)} MB`), { statusCode: 413 }));
+      }
+      if (headerLen < 16) {
+        const take = chunk.subarray(0, 16 - headerLen);
+        headerChunks.push(take);
+        headerLen += take.length;
+      }
+      if (!out.write(chunk)) {
+        req.pause();
+        out.once('drain', () => req.resume());
+      }
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      out.end();
+    });
+
+    out.on('finish', () => {
+      if (settled) return;
+      settled = true;
+      resolve({ size: total, head: Buffer.concat(headerChunks) });
+    });
+
+    req.on('error', fail);
+    out.on('error', fail);
+  });
+}
+
+function serveUploadedFile(res, fullPath, storedName, forceDownload = false) {
+  fs.stat(fullPath, (err, stat) => {
+    if (err || !stat.isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+    const ext = path.extname(storedName).toLowerCase();
+    const record = getAttachmentByStoredName(storedName);
+    const originalName = record?.filename || storedName;
+    const isInlineImage = INLINE_IMAGE_EXTS.has(ext) && (!record || INLINE_IMAGE_EXTS.has(path.extname(record.stored_name).toLowerCase()));
+
+    const headers = {
+      'Content-Length': stat.size,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff'
+    };
+
+    if (isInlineImage && !forceDownload) {
+      headers['Content-Type'] = ALLOWED_FILE_TYPES[ext] || 'application/octet-stream';
+    } else {
+      headers['Content-Type'] = 'application/octet-stream';
+      const fallbackName = `download${ext || ''}`;
+      headers['Content-Disposition'] = `attachment; filename="${fallbackName}"; filename*=UTF-8''${encodeURIComponent(originalName)}`;
+    }
+
+    res.writeHead(200, headers);
+    const stream = fs.createReadStream(fullPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    stream.pipe(res);
+  });
+}
+
+function serveFile(res, filePath, cacheControl = 'no-cache') {
+  fs.readFile(filePath, (err, content) => {
+    if (err) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': STATIC_MIME[ext] || 'application/octet-stream',
+      'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.end(content);
+  });
+}
+
+function getAuthUser(req, urlObj) {
+  const token = req.headers['x-board-token'] || urlObj.searchParams.get('token');
+  const parsed = verifyToken(token);
+  if (!parsed) return null;
+  const member = getMemberById(parsed.id);
+  if (!member || member.room_id !== parsed.room_id) return null;
+  const room = getRoomById(member.room_id);
+  if (!room) return null;
+  return { id: member.id, room_id: member.room_id, role: member.role, name: member.name };
+}
+
+async function handleAdminApi(req, res, pathname) {
+  const method = req.method;
+
+  if (method === 'POST' && pathname === '/api/admin/login') {
+    const body = await readJsonBody(req);
+    if (!verifyAdminKey(body.admin_key)) {
+      return sendJson(res, 401, { error: '管理员密钥不正确' });
+    }
+    return sendJson(res, 200, { token: createAdminToken() });
+  }
+
+  const adminToken = req.headers['x-admin-token'];
+  if (!verifyAdminToken(adminToken)) {
+    return sendJson(res, 401, { error: '需要管理员权限，请先输入管理员密钥登录' });
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/overview') {
+    return sendJson(res, 200, {
+      roles: ROLES,
+      rooms: listAdminRooms(getOnlineMembers())
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/rooms') {
+    const body = await readJsonBody(req);
+    const created = createRoom({ name: body.name, passcode: body.passcode });
+    if (created.error) return sendJson(res, 400, { error: created.error });
+    return sendJson(res, 201, { room: created.room, rooms: listAdminRooms(getOnlineMembers()) });
+  }
+
+  const roomMatch = pathname.match(/^\/api\/admin\/rooms\/([a-zA-Z0-9_-]+)$/);
+  if (roomMatch) {
+    const roomId = roomMatch[1];
+    if (method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const updated = updateRoom(roomId, {
+        name: body.name,
+        passcode: body.passcode,
+        regenerate_passcode: Boolean(body.regenerate_passcode)
+      });
+      if (!updated) return sendJson(res, 404, { error: '未找到该房间' });
+      if (updated.error) return sendJson(res, 400, { error: updated.error });
+      broadcastToRoom(roomId, 'board_update', {
+        type: 'room_updated',
+        room: { id: updated.room.id, name: updated.room.name }
+      });
+      return sendJson(res, 200, { room: updated.room, rooms: listAdminRooms(getOnlineMembers()) });
+    }
+    if (method === 'DELETE') {
+      const deleted = deleteRoom(roomId);
+      if (!deleted) return sendJson(res, 404, { error: '未找到该房间' });
+      disconnectRoomClients(roomId);
+      return sendJson(res, 200, { deletedId: roomId, rooms: listAdminRooms(getOnlineMembers()) });
+    }
+  }
+
+  const memberMatch = pathname.match(/^\/api\/admin\/members\/([a-zA-Z0-9_-]+)(?:\/(reset-password))?$/);
+  if (memberMatch) {
+    const memberId = memberMatch[1];
+    const subAction = memberMatch[2];
+
+    if (subAction === 'reset-password' && method === 'POST') {
+      const result = adminResetMemberPassword(memberId);
+      if (!result) return sendJson(res, 404, { error: '未找到该成员' });
+      return sendJson(res, 200, { member: result.member, rooms: listAdminRooms(getOnlineMembers()) });
+    }
+
+    if (!subAction && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      if (body.role !== undefined && !isValidRole(body.role)) {
+        return sendJson(res, 400, { error: '无效的职能' });
+      }
+      const result = adminUpdateMember(memberId, { role: body.role, name: body.name });
+      if (!result) return sendJson(res, 404, { error: '未找到该成员' });
+      if (result.error) return sendJson(res, 400, { error: result.error });
+      broadcastToRoom(result.room_id, 'board_update', {
+        type: 'members',
+        members: listMembers(result.room_id),
+        cards: listCards(result.room_id)
+      });
+      return sendJson(res, 200, { member: result.member, rooms: listAdminRooms(getOnlineMembers()) });
+    }
+
+    if (!subAction && method === 'DELETE') {
+      const result = adminDeleteMember(memberId);
+      if (!result) return sendJson(res, 404, { error: '未找到该成员' });
+      disconnectMemberClients(memberId);
+      broadcastToRoom(result.room_id, 'board_update', {
+        type: 'members',
+        members: listMembers(result.room_id),
+        cards: listCards(result.room_id)
+      });
+      return sendJson(res, 200, { deletedId: memberId, rooms: listAdminRooms(getOnlineMembers()) });
+    }
+  }
+
+  return sendJson(res, 404, { error: '管理接口不存在' });
+}
+
+async function handleApi(req, res, urlObj) {
+  const pathname = urlObj.pathname;
+  const method = req.method;
+
+  if (pathname.startsWith('/api/admin/')) {
+    return handleAdminApi(req, res, pathname);
+  }
+
+  // Public metadata (rooms list without passcodes)
+  if (method === 'GET' && pathname === '/api/meta') {
+    const rooms = listPublicRooms();
+    return sendJson(res, 200, {
+      projectName: '需求黑板',
+      roles: ROLES,
+      statuses: STATUSES,
+      memberStates: MEMBER_STATES,
+      priorities: PRIORITIES,
+      rooms
+    });
+  }
+
+  // Unified room login: returning member verifies personal password; first-time member verifies room passcode + confirm_password
+  if (method === 'POST' && pathname === '/api/auth/enter') {
+    const body = await readJsonBody(req);
+    const room = getRoomById(body.room_id);
+    if (!room) {
+      return sendJson(res, 400, { error: '请选择有效的房间（如尚未创建房间，请管理员先在管理面板创建）' });
+    }
+    if (!isValidRole(body.role)) {
+      return sendJson(res, 400, { error: '请选择有效的职能（策划/程序/美术/文案）' });
+    }
+    const roleLabel = ROLES.find((r) => r.id === body.role)?.label || body.role;
+    const rawName = String(body.name ?? body.nickname ?? '').trim().slice(0, 20) || roleLabel;
+    const password = String(body.password ?? '');
+    if (!password) {
+      return sendJson(res, 400, { error: '请输入密码' });
+    }
+
+    const existingAuth = getMemberAuthByName(room.id, rawName);
+    if (existingAuth && existingAuth.role !== body.role) {
+      const belongLabel = ROLES.find((r) => r.id === existingAuth.role)?.label || existingAuth.role;
+      return sendJson(res, 400, {
+        error: `昵称「${existingAuth.name}」已属于该房间的${belongLabel}，请选对应职能或换个昵称`
+      });
+    }
+
+    // Returning member who already has a personal password
+    if (existingAuth && existingAuth.password_hash) {
+      if (!verifyPassword(password, existingAuth.password_hash)) {
+        return sendJson(res, 401, { error: '密码不正确' });
+      }
+      const member = getMemberById(existingAuth.id);
+      const token = createToken({ id: member.id, room_id: room.id, role: member.role, name: member.name });
+      return sendJson(res, 200, {
+        token,
+        room: { id: room.id, name: room.name },
+        user: { id: member.id, room_id: room.id, role: member.role, name: member.name }
+      });
+    }
+
+    // First-time login / password-reset member in this room: require confirm_password + room passcode
+    if (password.length < 4) {
+      return sendJson(res, 400, { error: '首次设置密码长度至少为 4 位' });
+    }
+    const confirmPassword = String(body.confirm_password ?? '');
+    if (password !== confirmPassword) {
+      return sendJson(res, 400, { error: '两次输入的密码不一致' });
+    }
+    if (!verifySecret(body.passcode, room.passcode)) {
+      return sendJson(res, 401, { error: '该房间的加入口令不正确' });
+    }
+
+    const resMember = findOrCreateMember({ room_id: room.id, role: body.role, name: rawName });
+    if (resMember.error) {
+      return sendJson(res, 400, { error: resMember.error });
+    }
+    const member = setMemberPasswordHash(resMember.member.id, hashPassword(password));
+    broadcastToRoom(room.id, 'board_update', { type: 'members', members: listMembers(room.id) });
+
+    const token = createToken({ id: member.id, room_id: room.id, role: member.role, name: member.name });
+    return sendJson(res, 200, {
+      token,
+      room: { id: room.id, name: room.name },
+      user: { id: member.id, room_id: room.id, role: member.role, name: member.name }
+    });
+  }
+
+  // Authenticated member endpoints below (strictly scoped to user.room_id)
+  const user = getAuthUser(req, urlObj);
+  if (!user) {
+    return sendJson(res, 401, { error: '登录状态已失效，请重新登录房间' });
+  }
+  const room = getRoomById(user.room_id);
+
+  // SSE stream
+  if (method === 'GET' && pathname === '/api/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+    const clientId = crypto.randomUUID();
+    sseClients.set(clientId, { res, user });
+    res.write(`event: connected\ndata: ${JSON.stringify({ clientId, user, onlineMembers: getOnlineMembers(user.room_id) })}\n\n`);
+    broadcastPresence(user.room_id);
+
+    req.on('close', () => {
+      sseClients.delete(clientId);
+      broadcastPresence(user.room_id);
+    });
+    return;
+  }
+
+  // Full board state for current room
+  if (method === 'GET' && pathname === '/api/state') {
+    return sendJson(res, 200, {
+      room: { id: room.id, name: room.name },
+      user,
+      members: listMembers(user.room_id),
+      cards: listCards(user.room_id),
+      activities: listActivities(user.room_id, 50),
+      notifications: getNotificationSummary(user.room_id, user.id),
+      chatUnread: getChatUnreadSummary(user.room_id, user.id),
+      onlineMembers: getOnlineMembers(user.room_id)
+    });
+  }
+
+  // Update my member status / name
+  if (method === 'PATCH' && pathname === '/api/members/me') {
+    const body = await readJsonBody(req);
+    if (body.state !== undefined && !isValidMemberState(body.state)) {
+      return sendJson(res, 400, { error: '无效的工作状态' });
+    }
+    const result = updateMemberProfile(user.id, {
+      name: body.name,
+      state: body.state,
+      today_focus: body.today_focus
+    });
+    if (!result) return sendJson(res, 404, { error: '未找到当前成员' });
+    if (result.error) return sendJson(res, 400, { error: result.error });
+
+    let nextToken = null;
+    if (body.name && String(body.name).trim()) {
+      nextToken = createToken({ id: result.member.id, room_id: user.room_id, role: result.member.role, name: result.member.name });
+    }
+    broadcastToRoom(user.room_id, 'board_update', {
+      type: 'member_updated',
+      members: listMembers(user.room_id),
+      activity: result.activity
+    });
+    return sendJson(res, 200, { member: result.member, activity: result.activity, token: nextToken });
+  }
+
+  // Create card
+  if (method === 'POST' && pathname === '/api/cards') {
+    const body = await readJsonBody(req);
+    if (!body.title || !String(body.title).trim()) {
+      return sendJson(res, 400, { error: '请填写需求标题' });
+    }
+    const priority = body.priority || 'normal';
+    if (!isValidPriority(priority)) {
+      return sendJson(res, 400, { error: '优先级参数无效' });
+    }
+
+    let assigneeRole = body.assignee_role;
+    let assigneeId = null;
+
+    if (body.assignee_member_id) {
+      const targetMember = getMemberById(body.assignee_member_id);
+      if (!targetMember || targetMember.room_id !== user.room_id) {
+        return sendJson(res, 400, { error: '指定的负责成员不存在于当前房间' });
+      }
+      assigneeId = targetMember.id;
+      assigneeRole = targetMember.role;
+    } else if (!isValidRole(assigneeRole)) {
+      return sendJson(res, 400, { error: '请选择有效的职能组或具体成员' });
+    }
+
+    const initialStatus = assigneeId === user.id ? 'in_progress' : 'todo';
+    const { card, activity } = createCard(
+      {
+        title: String(body.title).slice(0, 120),
+        description: String(body.description || '').slice(0, 5000),
+        status: initialStatus,
+        priority,
+        assignee_role: assigneeRole,
+        assignee_id: assigneeId,
+        is_blocked: Boolean(body.is_blocked),
+        blocker_note: String(body.blocker_note || '').slice(0, 300)
+      },
+      user
+    );
+    broadcastToRoom(user.room_id, 'board_update', {
+      type: 'card_created',
+      card,
+      cards: listCards(user.room_id),
+      activity
+    });
+    return sendJson(res, 201, { card, activity });
+  }
+
+  // Single card routes
+  const cardMatch = pathname.match(/^\/api\/cards\/(\d+)(?:\/(accept|deliver|review|handoff|comments))?$/);
+  if (cardMatch) {
+    const cardId = Number(cardMatch[1]);
+    const subRoute = cardMatch[2];
+    const info = getCardAccessInfo(cardId);
+    if (!info || info.room_id !== user.room_id) {
+      return sendJson(res, 404, { error: '未找到该需求卡片' });
+    }
+
+    if (!subRoute && method === 'GET') {
+      const card = getCardDetail(cardId);
+      return sendJson(res, 200, { card });
+    }
+
+    if (subRoute === 'accept' && method === 'POST') {
+      if (info.status !== 'todo') {
+        return sendJson(res, 400, { error: '当前任务不处于待接取状态' });
+      }
+      const canClaimPool = !info.assignee_id && info.assignee_role === user.role;
+      const isDirectAssignee = info.assignee_id === user.id;
+      if (!canClaimPool && !isDirectAssignee) {
+        return sendJson(res, 403, { error: '只有被指派的成员或同职能组成员可以确认接取' });
+      }
+      const result = acceptCard(cardId, user);
+      if (result?.conflict) {
+        return sendJson(res, 409, { error: '该任务刚刚已被同组队友认领' });
+      }
+      broadcastToRoom(user.room_id, 'board_update', {
+        type: 'card_accepted',
+        card: result.card,
+        cards: listCards(user.room_id),
+        activity: result.activity
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (subRoute === 'deliver' && method === 'POST') {
+      if (info.assignee_id !== user.id) {
+        return sendJson(res, 403, { error: '只有当前负责成员可以交付任务' });
+      }
+      if (info.status !== 'in_progress') {
+        return sendJson(res, 400, { error: '请先确认接取进入进行中后再交付' });
+      }
+      const body = await readJsonBody(req);
+      const result = deliverCard(cardId, { note: String(body.note || '').slice(0, 600) }, user);
+      broadcastToRoom(user.room_id, 'board_update', {
+        type: 'card_delivered',
+        card: result.card,
+        cards: listCards(user.room_id),
+        activity: result.activity
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (subRoute === 'review' && method === 'POST') {
+      if (info.creator_id !== user.id) {
+        return sendJson(res, 403, { error: '只有需求发起人可以决定是否验收完成' });
+      }
+      const body = await readJsonBody(req);
+      const decision = body.decision;
+      if (decision !== 'approve' && decision !== 'reject') {
+        return sendJson(res, 400, { error: '无效的验收操作' });
+      }
+      if (decision === 'approve' && info.status !== 'review') {
+        return sendJson(res, 400, { error: '该任务尚未交付验收' });
+      }
+      if (decision === 'reject' && info.status !== 'review' && info.status !== 'done') {
+        return sendJson(res, 400, { error: '当前状态无法退回修改' });
+      }
+      const result = reviewCard(cardId, { decision, note: String(body.note || '').slice(0, 600) }, user);
+      broadcastToRoom(user.room_id, 'board_update', {
+        type: 'card_reviewed',
+        card: result.card,
+        cards: listCards(user.room_id),
+        activity: result.activity
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (!subRoute && method === 'PATCH') {
+      if (info.assignee_id !== user.id) {
+        return sendJson(res, 403, { error: '只能操作指向你本人的任务，其他任务为只读' });
+      }
+      if (info.status !== 'in_progress') {
+        return sendJson(res, 403, { error: '仅进行中的任务可更新状态或内容' });
+      }
+      const body = await readJsonBody(req);
+      const isSelfOwned = info.creator_id === user.id && info.assignee_id === user.id;
+      const wantsEditSpec =
+        body.title !== undefined ||
+        body.description !== undefined ||
+        body.priority !== undefined;
+
+      if (wantsEditSpec && !isSelfOwned) {
+        return sendJson(res, 403, { error: '接到的任务不能修改原任务名与需求说明，有疑问请在讨论区沟通' });
+      }
+      if (body.title !== undefined && !String(body.title).trim()) {
+        return sendJson(res, 400, { error: '需求标题不能为空' });
+      }
+      if (body.priority !== undefined && !isValidPriority(body.priority)) {
+        return sendJson(res, 400, { error: '无效的优先级' });
+      }
+
+      const safePatch = {
+        is_blocked: body.is_blocked,
+        blocker_note: body.blocker_note
+      };
+      if (isSelfOwned) {
+        safePatch.title = body.title;
+        safePatch.description = body.description;
+        safePatch.priority = body.priority;
+      }
+
+      const result = updateCard(cardId, safePatch, user);
+      broadcastToRoom(user.room_id, 'board_update', {
+        type: 'card_updated',
+        card: result.card,
+        cards: listCards(user.room_id),
+        activity: result.activity
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (!subRoute && method === 'DELETE') {
+      const canWithdraw = info.creator_id === user.id && info.status === 'todo';
+      const canDeleteSelf = info.creator_id === user.id && info.assignee_id === user.id && info.status !== 'done';
+      if (!canWithdraw && !canDeleteSelf) {
+        return sendJson(res, 403, { error: '仅可删除自建任务，或在对方接取前由发起人撤回' });
+      }
+      const result = deleteCard(cardId, user);
+      broadcastToRoom(user.room_id, 'board_update', {
+        type: 'card_deleted',
+        deletedId: cardId,
+        cards: listCards(user.room_id),
+        activity: result.activity
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (subRoute === 'handoff' && method === 'POST') {
+      if (info.assignee_id !== user.id) {
+        return sendJson(res, 403, { error: '只有当前负责成员可以转派此任务' });
+      }
+      if (info.status === 'review' || info.status === 'done') {
+        return sendJson(res, 403, { error: '已交付验收或已完成的任务无法转派' });
+      }
+      const body = await readJsonBody(req);
+      let toRole = body.to_role;
+      let toMemberId = null;
+
+      if (body.to_member_id) {
+        const target = getMemberById(body.to_member_id);
+        if (!target || target.room_id !== user.room_id) {
+          return sendJson(res, 400, { error: '指定的转派成员不存在于当前房间' });
+        }
+        toMemberId = target.id;
+        toRole = target.role;
+      } else if (!isValidRole(toRole)) {
+        return sendJson(res, 400, { error: '请选择有效的转派对象' });
+      }
+
+      const result = handoffCard(
+        cardId,
+        { to_role: toRole, to_member_id: toMemberId, note: String(body.note || '').slice(0, 600) },
+        user
+      );
+      broadcastToRoom(user.room_id, 'board_update', {
+        type: 'card_handoff',
+        card: result.card,
+        cards: listCards(user.room_id),
+        activity: result.activity
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (subRoute === 'comments' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const content = String(body.content || '').trim();
+      const imageUrl = body.image_url && String(body.image_url).startsWith('/uploads/')
+        ? String(body.image_url)
+        : null;
+      if (!content && !imageUrl) {
+        return sendJson(res, 400, { error: '请输入评论内容或粘贴图片' });
+      }
+      const result = addComment(cardId, { content: content.slice(0, 2000), image_url: imageUrl }, user);
+      broadcastToRoom(user.room_id, 'board_update', {
+        type: 'comment_added',
+        card: result.card,
+        cards: listCards(user.room_id),
+        activity: result.activity
+      });
+      return sendJson(res, 201, result);
+    }
+  }
+
+  // Raw file / image upload
+  if (method === 'POST' && pathname === '/api/uploads') {
+    const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    const cardIdHeader = req.headers['x-card-id'];
+    let targetCardId = null;
+    if (cardIdHeader && /^\d+$/.test(String(cardIdHeader))) {
+      targetCardId = Number(cardIdHeader);
+      const info = getCardAccessInfo(targetCardId);
+      if (!info || info.room_id !== user.room_id) return sendJson(res, 404, { error: '未找到目标卡片' });
+      if (info.assignee_id !== user.id) {
+        return sendJson(res, 403, { error: '只能给指向你本人的任务上传附件，可在讨论区贴图' });
+      }
+      if (info.status !== 'in_progress') {
+        return sendJson(res, 403, { error: '仅进行中的任务可上传附件' });
+      }
+    }
+
+    let rawName = '';
+    if (req.headers['x-filename']) {
+      try {
+        rawName = decodeURIComponent(String(req.headers['x-filename']));
+      } catch {
+        rawName = String(req.headers['x-filename']);
+      }
+    }
+    let ext = path.extname(rawName).toLowerCase();
+    if (!ext && IMAGE_MIME_EXT[contentType]) {
+      ext = IMAGE_MIME_EXT[contentType];
+      rawName = `paste-image${ext}`;
+    }
+
+    if (!ext || !ALLOWED_FILE_TYPES[ext]) {
+      return sendJson(res, 400, {
+        error: '不支持该文件格式（支持 zip/7z/rar、图片、文档/表格、psd/aseprite、音频及文本）'
+      });
+    }
+
+    if (targetCardId === null && !INLINE_IMAGE_EXTS.has(ext)) {
+      return sendJson(res, 400, { error: '讨论区与聊天仅支持发图，压缩包和其他文件请上传到任务附件区' });
+    }
+
+    const cleanFilename = path.basename(rawName).replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) || (`file${ext}`);
+    const tempStoredName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+    const tempDestPath = path.join(UPLOAD_DIR, tempStoredName);
+
+    const { size, head } = await streamBodyToFile(req, tempDestPath, MAX_UPLOAD_BYTES);
+    if (size === 0) {
+      try { fs.unlinkSync(tempDestPath); } catch {}
+      return sendJson(res, 400, { error: '不能上传空文件' });
+    }
+
+    let finalMime = ALLOWED_FILE_TYPES[ext];
+    let finalStoredName = tempStoredName;
+    if (INLINE_IMAGE_EXTS.has(ext)) {
+      const detected = detectImageType(head);
+      if (!detected) {
+        try { fs.unlinkSync(tempDestPath); } catch {}
+        return sendJson(res, 400, { error: '图片文件内容无效，仅支持 PNG / JPG / WEBP / GIF' });
+      }
+      finalMime = detected.mime;
+      if (detected.ext !== ext) {
+        const renamed = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${detected.ext}`;
+        fs.renameSync(tempDestPath, path.join(UPLOAD_DIR, renamed));
+        finalStoredName = renamed;
+      }
+    }
+
+    if (targetCardId !== null) {
+      const result = addAttachment(
+        targetCardId,
+        {
+          filename: cleanFilename,
+          stored_name: finalStoredName,
+          mime_type: finalMime,
+          size
+        },
+        user
+      );
+      if (!result) {
+        try { fs.unlinkSync(path.join(UPLOAD_DIR, finalStoredName)); } catch {}
+        return sendJson(res, 404, { error: '未找到目标卡片' });
+      }
+      broadcastToRoom(user.room_id, 'board_update', {
+        type: 'attachment_added',
+        card: result.card,
+        cards: listCards(user.room_id),
+        activity: result.activity
+      });
+      return sendJson(res, 201, result);
+    }
+
+    return sendJson(res, 201, {
+      url: `/uploads/${finalStoredName}`,
+      stored_name: finalStoredName,
+      filename: cleanFilename,
+      mime_type: finalMime,
+      size
+    });
+  }
+
+  // Delete attachment
+  const attMatch = pathname.match(/^\/api\/attachments\/(\d+)$/);
+  if (attMatch && method === 'DELETE') {
+    const attId = Number(attMatch[1]);
+    const ownerInfo = getAttachmentOwnerInfo(attId);
+    if (!ownerInfo || ownerInfo.room_id !== user.room_id) return sendJson(res, 404, { error: '未找到该附件' });
+    if (ownerInfo.assignee_id !== user.id) {
+      return sendJson(res, 403, { error: '只能删除指向你本人任务的附件' });
+    }
+    if (ownerInfo.status !== 'in_progress') {
+      return sendJson(res, 403, { error: '仅进行中的任务可删除附件' });
+    }
+    const result = deleteAttachment(attId);
+    if (!result) return sendJson(res, 404, { error: '未找到该附件' });
+    broadcastToRoom(user.room_id, 'board_update', {
+      type: 'attachment_deleted',
+      card: result.card,
+      cards: listCards(user.room_id)
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // Mark notifications read
+  if (method === 'POST' && pathname === '/api/notifications/read') {
+    const result = markNotificationsRead(user.room_id, user.id);
+    return sendJson(res, 200, result);
+  }
+
+  // Room-scoped Team Group Chat & Private DM
+  if (method === 'GET' && pathname === '/api/chat/messages') {
+    const rawChannel = urlObj.searchParams.get('channel') || 'group';
+    const access = canAccessChatChannel(user.room_id, user.id, rawChannel);
+    if (!access) {
+      return sendJson(res, 403, { error: '无权查看该对话频道' });
+    }
+    const messages = listChatMessages(user.room_id, access.channel, 150);
+    markChatRead(user.room_id, user.id, access.channel);
+    return sendJson(res, 200, {
+      channel: access.channel,
+      messages,
+      chatUnread: getChatUnreadSummary(user.room_id, user.id)
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/chat/messages') {
+    const body = await readJsonBody(req);
+    const access = canAccessChatChannel(user.room_id, user.id, body.channel || 'group');
+    if (!access) {
+      return sendJson(res, 403, { error: '无权在该对话频道发言' });
+    }
+    const content = String(body.content || '').trim();
+    const imageUrl = body.image_url && String(body.image_url).startsWith('/uploads/')
+      ? String(body.image_url)
+      : null;
+    if (!content && !imageUrl) {
+      return sendJson(res, 400, { error: '请输入消息内容或粘贴图片' });
+    }
+    const message = addChatMessage(
+      { room_id: user.room_id, channel: access.channel, content: content.slice(0, 2000), image_url: imageUrl },
+      user
+    );
+    broadcastToRoomMembers(user.room_id, access.memberIds, 'chat_message', {
+      channel: access.channel,
+      kind: access.kind,
+      message
+    });
+    return sendJson(res, 201, {
+      message,
+      chatUnread: getChatUnreadSummary(user.room_id, user.id)
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/chat/read') {
+    const body = await readJsonBody(req);
+    const access = canAccessChatChannel(user.room_id, user.id, body.channel || 'group');
+    if (!access) {
+      return sendJson(res, 403, { error: '无权访问该对话频道' });
+    }
+    markChatRead(user.room_id, user.id, access.channel);
+    return sendJson(res, 200, { chatUnread: getChatUnreadSummary(user.room_id, user.id) });
+  }
+
+  return sendJson(res, 404, { error: '接口不存在' });
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = urlObj.pathname;
+
+    if (pathname.startsWith('/api/')) {
+      return await handleApi(req, res, urlObj);
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/uploads/')) {
+      const filename = path.basename(decodeURIComponent(pathname.slice('/uploads/'.length)));
+      const fullPath = path.resolve(UPLOAD_DIR, filename);
+      if (!fullPath.startsWith(path.resolve(UPLOAD_DIR) + path.sep)) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+      const forceDownload = urlObj.searchParams.get('download') === '1';
+      return serveUploadedFile(res, fullPath, filename, forceDownload);
+    }
+
+    if (req.method === 'GET') {
+      if (pathname === '/admin' || pathname === '/admin/') {
+        return serveFile(res, path.join(PUBLIC_DIR, 'admin.html'), 'no-cache');
+      }
+      const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const fullPath = path.resolve(PUBLIC_DIR, rel);
+      if (!fullPath.startsWith(path.resolve(PUBLIC_DIR))) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+      if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+        return serveFile(res, fullPath, 'no-cache');
+      }
+      return serveFile(res, path.join(PUBLIC_DIR, 'index.html'), 'no-cache');
+    }
+
+    res.writeHead(405);
+    res.end('Method Not Allowed');
+  } catch (err) {
+    const status = err.statusCode || 500;
+    if (status >= 500) {
+      console.error('[server error]', err);
+    }
+    if (!res.headersSent) {
+      sendJson(res, status, { error: err.message || '服务器内部错误' });
+    }
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`\n==================================================`);
+  console.log(`  需求黑板（多房间版）已启动！`);
+  console.log(`  本机访问: http://localhost:${PORT}`);
+  console.log(`  管理面板: http://localhost:${PORT}/admin`);
+  console.log(`  管理员密钥 (已保存到 data/admin-key.txt): ${ADMIN_KEY}`);
+  console.log(`  自定义密钥: 设置环境变量 ADMIN_KEY=你的密钥`);
+  console.log(`==================================================\n`);
+});

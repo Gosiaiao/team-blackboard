@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#e7e5e1" />
+  <title>管理员控制台 // WORKSPACE OS</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111214'/%3E%3Crect x='6' y='6' width='20' height='20' fill='none' stroke='%23f2f0eb' stroke-width='2'/%3E%3Crect x='10' y='11' width='12' height='2' fill='%23f2f0eb'/%3E%3Crect x='10' y='16' width='7' height='2' fill='%23f2f0eb'/%3E%3Crect x='20' y='19' width='4' height='4' fill='%23ff7b00'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css?v=20261201m1" />
+  <link rel="stylesheet" href="/admin.css?v=20261201m1" />
+</head>
+<body>
+  <!-- 管理员密钥登录页 -->
+  <div id="admin-gate" class="auth-gate hidden">
+    <div class="auth-vline" aria-hidden="true"></div>
+    <div class="auth-edge-bar" aria-hidden="true"></div>
+
+    <header class="auth-topbar">
+      <div class="rhine-lockup">
+        <div class="rl-l1">BLACKBOARD</div>
+        <div class="rl-l2">ROOT CONTROL MATRIX</div>
+        <div class="rl-l3"><span class="rl-light">ADMIN</span><span class="rl-bold">OS</span></div>
+      </div>
+      <div class="auth-clock-block">
+        <div class="orange-signal-dots" aria-hidden="true">
+          <i></i><i></i><i></i><span class="dot-link"></span><i></i>
+        </div>
+        <div class="clock-readout">
+          <span class="js-clock-hm">00:00</span><sup class="js-clock-sec">00</sup>
+        </div>
+        <div class="clock-date js-clock-date">MON · 01 DEC 2026</div>
+        <div class="clock-node">■ PRIVILEGED / ADMIN-NODE</div>
+      </div>
+    </header>
+
+    <div class="admin-gate-center">
+      <div class="auth-panel-wrap">
+        <div class="auth-rear" aria-hidden="true"></div>
+        <i class="tick tick-tr" aria-hidden="true"></i>
+        <i class="tick tick-bl" aria-hidden="true"></i>
+        <i class="tick tick-br" aria-hidden="true"></i>
+        <div class="auth-card">
+          <div class="auth-watermark" aria-hidden="true">ROOT</div>
+          <div class="auth-card-head">
+            <div class="auth-tags-l">
+              <i class="sq"></i>
+              <span>SECTION ADMIN</span>
+              <span class="slot-bar"></span>
+            </div>
+            <div class="auth-tags-r">
+              <span class="outline-tag">RESTRICTED ACCESS</span>
+              <span class="solid-tag">LEVEL-S</span>
+            </div>
+          </div>
+
+          <div class="auth-title-row">
+            <span class="auth-title-bar"><h1>管理员控制台</h1></span>
+            <span class="auth-state-box">ADMIN AUTH</span>
+          </div>
+
+          <form id="admin-login-form" class="auth-form">
+            <div class="field">
+              <label for="admin-key-input"><i class="sq-sm"></i>管理员密钥 // ADMIN KEY</label>
+              <input id="admin-key-input" type="password" required placeholder="输入服务器 data/admin-key.txt 中的管理员密钥" autocomplete="current-password" />
+            </div>
+            <div id="admin-login-error" class="form-error hidden"></div>
+            <div class="auth-submit-slab">
+              <div class="auth-submit-meta">
+                <span>■ ROOT AUTHORIZATION</span>
+                <span>CLEARANCE-S</span>
+              </div>
+              <button type="submit" class="btn-rhine-submit">
+                <span class="submit-label">验证进入</span>
+                <svg class="i-arrow-svg" viewBox="0 0 16 12" aria-hidden="true"><rect y="5" width="14" height="2" /><rect x="9" y="1" width="7" height="2" transform="rotate(45 9 2)" /><rect x="9" y="9" width="7" height="2" transform="rotate(-45 9 10)" /></svg>
+              </button>
+            </div>
+          </form>
+          <p class="auth-foot">管理员可创建房间、设置或重置房间口令，并管理房间成员（删除/改职能/重置密码）</p>
+        </div>
+      </div>
+    </div>
+
+    <footer class="auth-footer">
+      <div class="auth-footer-l">
+        <span class="footer-bar"></span>
+        <span>ADMINISTRATION · ROOM MATRIX</span>
+      </div>
+      <div class="auth-footer-r">
+        <a href="/" class="footer-action" style="text-decoration:none;">← 返回成员登录</a>
+        <span class="footer-sep"></span>
+        <button type="button" class="footer-action js-theme-toggle">■ THEME: <span class="js-theme-label">DAY</span></button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 管理员主控制台 -->
+  <div id="admin-app" class="admin-shell hidden">
+    <header class="topbar">
+      <div class="topbar-group topbar-left">
+        <div class="brand">
+          <span class="brand-box" aria-hidden="true"><span class="brand-box-pip"></span></span>
+          <div class="brand-stack">
+            <span class="brand-name">管理员面板</span>
+            <span class="brand-code">ADMIN // ROOM MATRIX</span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-group topbar-right">
+        <button id="btn-admin-refresh" type="button" class="btn-secondary btn-sm">刷新数据</button>
+        <a href="/" class="btn-secondary btn-sm" style="text-decoration:none;">成员登录页</a>
+        <button type="button" class="btn-secondary btn-sm js-theme-toggle">THEME: <span class="js-theme-label">DAY</span></button>
+        <button id="btn-admin-logout" type="button" class="btn-secondary btn-sm">退出管理</button>
+      </div>
+    </header>
+
+    <main class="admin-main">
+      <div class="admin-container">
+        <!-- 顶部统计与新建房间表单 -->
+        <section class="admin-panel">
+          <div class="admin-panel-head">
+            <div>
+              <div class="admin-kicker"><i class="sq-sm"></i>PROVISION // NEW ROOM</div>
+              <h2>创建新房间</h2>
+            </div>
+            <div id="admin-summary" class="admin-summary"></div>
+          </div>
+
+          <form id="create-room-form" class="create-room-grid">
+            <div class="field">
+              <label for="room-name-input">房间名称 // ROOM NAME</label>
+              <input id="room-name-input" type="text" required maxlength="40" placeholder="例如：核心开发组" />
+            </div>
+            <div class="field">
+              <label for="room-passcode-input">房间口令 // PASSCODE（留空自动生成随机口令）</label>
+              <input id="room-passcode-input" type="text" maxlength="64" placeholder="留空自动随机生成 12 位口令" />
+            </div>
+            <div class="field create-room-btn-wrap">
+              <button type="submit" class="btn-primary">创建房间</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- 房间与成员列表 -->
+        <section class="admin-rooms-section">
+          <div class="admin-section-bar">
+            <h2><i class="sq-sm"></i>全部房间与成员 <span class="mono-sub">ROOMS &amp; OPERATORS</span></h2>
+          </div>
+          <div id="admin-rooms-list" class="admin-rooms-list"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+  <script type="module" src="/admin.js?v=20261201m1"></script>
+</body>
+</html>

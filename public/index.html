@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#e7e5e1" />
+  <title>需求黑板 // WORKSPACE OS</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111214'/%3E%3Crect x='6' y='6' width='20' height='20' fill='none' stroke='%23f2f0eb' stroke-width='2'/%3E%3Crect x='10' y='11' width='12' height='2' fill='%23f2f0eb'/%3E%3Crect x='10' y='16' width='7' height='2' fill='%23f2f0eb'/%3E%3Crect x='20' y='19' width='4' height='4' fill='%23ff7b00'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css?v=20261201m1" />
+</head>
+<body>
+  <!-- 工业几何 SVG 图标库 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0v5l2 3H4l2-3V8Z" /><path d="M10 19a2 2 0 0 0 4 0" /></symbol>
+    <symbol id="i-switch" viewBox="0 0 24 24"><path d="M16 4l4 4-4 4M20 8H4M8 20l-4-4 4-4M4 16h16" /></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" /><circle cx="9" cy="10" r="1.5" /><path d="M21 16l-5-5-5 5-3-3-5 5" /></symbol>
+    <symbol id="i-arrow" viewBox="0 0 16 12"><path d="M0 6h14M9 1l5 5-5 5" /></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M4 17v3h16v-3M12 15V4M7 9l5-5 5 5" /></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M4 17v3h16v-3M12 4v11M7 10l5 5 5-5" /></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" /></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6" /></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3L2 20h20L12 3Z" /><path d="M12 9v5M12 17h.01" /></symbol>
+    <symbol id="i-msg" viewBox="0 0 24 24"><path d="M3 4h18v13H8l-5 4V4Z" /></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11l-8.5 8.5a5 5 0 0 1-7-7L14 3a3 3 0 0 1 4.2 4.2L9 16.5a1.5 1.5 0 0 1-2.1-2.1L15 6" /></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" /><path d="M12 7v5l4 2" /></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" /><rect x="13" y="4" width="7" height="7" /><rect x="4" y="13" width="7" height="7" /><rect x="13" y="13" width="7" height="7" /></symbol>
+    <symbol id="i-contrast" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" /><path d="M12 3v18M12 3h9v18h-9z" fill="currentColor" stroke="none" /></symbol>
+  </svg>
+
+  <!-- 统一登录页（Rhine Lab 档案认证台） -->
+  <div id="auth-gate" class="auth-gate hidden">
+    <div class="auth-vline" aria-hidden="true"></div>
+    <div class="auth-edge-bar" aria-hidden="true"></div>
+
+    <!-- 左上品牌标识 -->
+    <header class="auth-topbar">
+      <div class="rhine-lockup">
+        <div class="rl-l1">BLACKBOARD</div>
+        <div class="rl-l2">SYNTHESIZE TASK MATRIX</div>
+        <div class="rl-l3"><span class="rl-light">STUDIO</span><span class="rl-bold">OS</span></div>
+      </div>
+      <div class="auth-clock-block">
+        <div class="orange-signal-dots" aria-hidden="true">
+          <i></i><i></i><i></i><span class="dot-link"></span><i></i>
+        </div>
+        <div class="clock-readout">
+          <span class="js-clock-hm">00:00</span><sup class="js-clock-sec">00</sup>
+        </div>
+        <div class="clock-date js-clock-date">MON · 30 NOV 2026</div>
+        <div class="clock-node">■ TERMINAL / LOCAL-NODE</div>
+      </div>
+    </header>
+
+    <!-- 中央双栏档案区 -->
+    <div class="auth-stage">
+      <aside class="auth-aside" aria-hidden="true">
+        <div class="aside-slab">
+          <div class="aside-tag">BLACKBOARD DATABASE</div>
+          <p class="aside-copy">
+            面向策划 / 程序 / 美术 / 文案四职能的轻量需求流转、附件交付与实时通讯黑板。
+          </p>
+        </div>
+        <div class="aside-slab">
+          <div class="aside-tag">SYSTEM SPEC</div>
+          <ul class="aside-log">
+            <li>LINK ESTABLISHED · LOCAL-NODE</li>
+            <li>WORKFLOW · TODO → ACTIVE → REVIEW → DONE</li>
+            <li>ISOLATION · ROLE POOL &amp; DIRECT LINK</li>
+            <li>AUTH MODE · MEMBER KEY + TEAM PASSCODE</li>
+          </ul>
+        </div>
+        <div class="aside-keys">
+          <span><kbd>ENTER</kbd> 提交</span>
+          <span><kbd>ESC</kbd> 取消</span>
+          <span><kbd>TAB</kbd> 切换</span>
+        </div>
+      </aside>
+
+      <div class="auth-panel-wrap">
+        <div class="auth-rear" aria-hidden="true"></div>
+        <i class="tick tick-tr" aria-hidden="true"></i>
+        <i class="tick tick-bl" aria-hidden="true"></i>
+        <i class="tick tick-br" aria-hidden="true"></i>
+        <div class="auth-card">
+          <div class="auth-hex" aria-hidden="true"></div>
+          <div class="auth-watermark" aria-hidden="true">ACCESS</div>
+
+          <div class="auth-card-head">
+            <div class="auth-tags-l">
+              <i class="sq"></i>
+              <span>SECTION ACCESS</span>
+              <span class="slot-bar"></span>
+            </div>
+            <div class="auth-tags-r">
+              <span class="outline-tag">GENERAL ACCESS CONTENT</span>
+              <span class="solid-tag">BLACKBOARD.OS</span>
+            </div>
+          </div>
+
+          <div class="auth-title-row">
+            <span class="auth-title-bar"><h1>需求黑板</h1></span>
+            <span class="auth-state-box">OPERATOR LOGIN</span>
+          </div>
+
+          <form id="auth-form" class="auth-form">
+            <div class="field">
+              <label for="auth-room"><i class="sq-sm"></i>选择房间 // ROOM</label>
+              <select id="auth-room"></select>
+              <div id="auth-no-rooms-hint" class="form-error hidden">暂未创建房间，请先由管理员点击右下角「ADMIN」创建房间并设置口令</div>
+            </div>
+            <div class="field">
+              <label><i class="sq-sm"></i>选择职能 // DIVISION</label>
+              <div id="auth-role-grid" class="role-picker-grid"></div>
+            </div>
+            <div class="field-row-2">
+              <div class="field">
+                <label for="auth-nickname">称呼 // CALLSIGN</label>
+                <input id="auth-nickname" type="text" maxlength="20" list="auth-name-list" placeholder="你的昵称" autocomplete="username" />
+                <datalist id="auth-name-list"></datalist>
+              </div>
+              <div class="field">
+                <label for="auth-password" id="auth-password-label">密码 // ACCESS KEY</label>
+                <input id="auth-password" type="password" required placeholder="输入你的密码" autocomplete="current-password" />
+              </div>
+            </div>
+            <div id="auth-first-row" class="field-row-2 hidden">
+              <div class="field">
+                <label for="auth-password-confirm">确认密码 // CONFIRM</label>
+                <input id="auth-password-confirm" type="password" placeholder="再次输入密码" autocomplete="new-password" />
+              </div>
+              <div class="field">
+                <label for="auth-passcode">房间口令 // ROOM KEY</label>
+                <input id="auth-passcode" type="password" placeholder="向管理员获取房间口令" />
+              </div>
+            </div>
+            <div id="auth-error" class="form-error hidden"></div>
+            <div class="auth-submit-slab">
+              <div class="auth-submit-meta">
+                <span>■ AUTHORIZATION</span>
+                <span>LEVEL-A</span>
+              </div>
+              <button id="auth-submit-btn" type="submit" class="btn-rhine-submit">
+                <span class="submit-label">进入</span>
+                <svg class="i-arrow-svg" viewBox="0 0 16 12" aria-hidden="true"><rect y="5" width="14" height="2" /><rect x="9" y="1" width="7" height="2" transform="rotate(45 9 2)" /><rect x="9" y="9" width="7" height="2" transform="rotate(-45 9 10)" /></svg>
+              </button>
+            </div>
+          </form>
+          <p class="auth-foot">首次加入房间需输入管理员设置的房间口令，之后凭「房间 + 职能 + 称呼 + 密码」登录</p>
+        </div>
+      </div>
+    </div>
+
+    <footer class="auth-footer">
+      <div class="auth-footer-l">
+        <span class="footer-bar"></span>
+        <span>BLACKBOARD · SEALED WORKSPACE</span>
+      </div>
+      <div class="auth-footer-r">
+        <a href="/admin" class="footer-action" style="text-decoration:none;">■ ADMIN</a>
+        <span class="footer-sep"></span>
+        <button type="button" class="footer-action js-theme-toggle">■ THEME: <span class="js-theme-label">DAY</span></button>
+        <span class="footer-sep"></span>
+        <span>POWERED BY <b>STUDIO OS</b></span>
+        <span class="footer-dash"></span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- 主界面 -->
+  <div id="app" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-group topbar-left">
+        <div class="brand">
+          <span class="brand-box" aria-hidden="true">
+            <span class="brand-box-pip"></span>
+          </span>
+          <div class="brand-stack">
+            <span class="brand-name">需求黑板</span>
+            <span id="header-room-code" class="brand-code">BLACKBOARD // OS</span>
+          </div>
+        </div>
+        <nav class="nav-tabs" role="tablist">
+          <button id="tab-mine" class="nav-tab active" data-page="mine">
+            <span class="nav-idx">01</span>
+            <span>需要我处理</span>
+            <span id="mine-count" class="tab-count">0</span>
+          </button>
+          <button id="tab-team" class="nav-tab" data-page="team">
+            <span class="nav-idx">02</span>
+            <span>全队进度</span>
+          </button>
+          <button id="tab-chat" class="nav-tab" data-page="chat">
+            <span class="nav-idx">03</span>
+            <span>团队对话</span>
+            <span id="chat-unread-badge" class="badge hidden">0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-group topbar-right">
+        <button id="btn-new-card" class="btn-primary">
+          <svg class="i"><use href="#i-plus" /></svg>
+          <span class="btn-label">提需求</span>
+        </button>
+        <button id="btn-activity" class="btn-square-icon" title="通知与动态" aria-label="通知">
+          <svg class="i"><use href="#i-bell" /></svg>
+          <span id="unread-badge" class="badge badge-float hidden">0</span>
+        </button>
+        <button type="button" class="btn-square-icon js-theme-toggle" title="切换白昼档案 / 警戒暗色模式" aria-label="切换配色模式">
+          <svg class="i"><use href="#i-contrast" /></svg>
+        </button>
+        <button id="btn-identity" class="identity-btn" title="点击切换成员或退出">
+          <span id="me-dot" class="op-code-badge">PLN</span>
+          <span id="me-name" class="identity-name">策划</span>
+          <svg class="i i-muted"><use href="#i-switch" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 视角 1：需要我处理（默认打开） -->
+    <main id="page-mine" class="page-mine">
+      <div class="mine-container">
+        <!-- 莱茵档案页眉 -->
+        <section class="dossier-header">
+          <div class="dossier-head-left">
+            <div class="dossier-kicker">
+              <i class="sq"></i>
+              <span>SECTION 01 // ASSIGNED QUEUE</span>
+              <span class="slot-bar"></span>
+            </div>
+            <div class="dossier-title-line">
+              <span id="hero-greet" class="dossier-op-slab">阿青</span>
+              <div id="hero-stats" class="dossier-telemetry"></div>
+            </div>
+            <div id="hero-sub" class="dossier-sub"></div>
+          </div>
+          <div class="dossier-head-right" aria-hidden="true">
+            <div class="orange-signal-dots"><i></i><i></i><i></i><span class="dot-link"></span><i></i></div>
+            <div class="dossier-clock"><span class="js-clock-hm">00:00</span><sup class="js-clock-sec">00</sup></div>
+            <div class="dossier-date js-clock-date">MON · 30 NOV 2026</div>
+          </div>
+        </section>
+
+        <!-- 我今天在做什么（单行可编辑） -->
+        <section class="my-status-bar">
+          <span class="my-status-label"><i class="lime-sq"></i>今日在做</span>
+          <select id="inline-my-state" class="inline-state-select" aria-label="我的状态"></select>
+          <input id="inline-my-focus" class="inline-focus-input" type="text" maxlength="120" placeholder="写一句你今天在做什么，队友在「全队进度」能看到..." />
+          <button id="btn-save-my-status" class="btn-secondary btn-sm">更新</button>
+        </section>
+
+        <!-- 核心区域：轮到我解决的问题 -->
+        <section class="mine-section">
+          <div class="section-head">
+            <h2 id="assigned-heading">需要我处理</h2>
+            <span id="assigned-sub" class="mono-sub">待验收 / 待接取 / 进行中</span>
+          </div>
+          <div id="assigned-list" class="issue-list"></div>
+        </section>
+
+        <!-- 次要区域：有人 @了我（仅存在时显示） -->
+        <section id="mentioned-section" class="mine-section hidden">
+          <div class="section-head">
+            <h2><i class="sq-sm"></i>提到了我 <span class="sec-en">MENTIONED</span></h2>
+            <span class="mono-sub">他人负责但讨论中 @了你</span>
+          </div>
+          <div id="mentioned-list" class="compact-list"></div>
+        </section>
+
+        <!-- 次要区域：我发给别人、正在等的（仅存在时显示） -->
+        <section id="waiting-section" class="mine-section hidden">
+          <div class="section-head">
+            <h2><i class="sq-sm"></i>我在等别人 <span class="sec-en">AWAITING</span></h2>
+            <span class="mono-sub">我发起并交给队友处理中的事项</span>
+          </div>
+          <div id="waiting-list" class="compact-list"></div>
+        </section>
+
+        <!-- 折叠：我已完成的 -->
+        <section id="done-section" class="mine-section hidden">
+          <button id="btn-toggle-done" class="collapse-toggle" type="button">
+            <svg class="i"><use href="#i-chevron" /></svg>
+            <span>已完成 // ARCHIVED</span>
+            <span class="collapse-count">(<span id="done-count">0</span>)</span>
+          </button>
+          <div id="done-list" class="compact-list hidden"></div>
+        </section>
+      </div>
+    </main>
+
+    <!-- 视角 2：全队进度（四列职能，支持同职能多成员） -->
+    <main id="page-team" class="page-team hidden">
+      <div class="team-toolbar">
+        <div class="team-toolbar-l">
+          <span class="solid-tag">SECTION 02</span>
+          <span class="muted-text">按职能展示全队进度，他人任务为只读，仅自己的任务可拖至其他职能列转派</span>
+        </div>
+        <label class="switch-row">
+          <input id="team-show-done" type="checkbox" />
+          <span class="switch" aria-hidden="true"></span>
+          <span>显示已完成</span>
+        </label>
+      </div>
+      <div id="team-mobile-tabs" class="team-mobile-tabs" role="tablist" aria-label="切换职能列"></div>
+      <section id="team-columns" class="team-columns"></section>
+    </main>
+
+    <!-- 视角 3：团队对话（全队大群 + 两人私聊） -->
+    <main id="page-chat" class="page-chat hidden">
+      <div class="chat-shell">
+        <aside class="chat-sidebar">
+          <div class="chat-side-head">
+            <i class="sq"></i>
+            <span>COMMS // 通讯频道</span>
+          </div>
+          <div class="chat-side-group">
+            <div class="chat-side-label">GROUP · 群聊</div>
+            <div id="chat-group-list" class="chat-channel-list"></div>
+          </div>
+          <div class="chat-side-group">
+            <div class="chat-side-label">DIRECT · 私聊</div>
+            <div id="chat-dm-list" class="chat-channel-list"></div>
+          </div>
+        </aside>
+
+        <section class="chat-pane">
+          <div class="chat-head">
+            <div id="chat-head-title" class="chat-head-title">全队大群</div>
+            <div id="chat-head-sub" class="mono-sub">全队 4 人可见</div>
+          </div>
+
+          <div id="chat-messages" class="chat-messages"></div>
+
+          <form id="chat-form" class="chat-composer">
+            <div id="chat-mention-bar" class="mention-bar">
+              <button type="button" class="mention-chip chat-mention-chip" data-mention="@策划">@策划</button>
+              <button type="button" class="mention-chip chat-mention-chip" data-mention="@程序">@程序</button>
+              <button type="button" class="mention-chip chat-mention-chip" data-mention="@美术">@美术</button>
+              <button type="button" class="mention-chip chat-mention-chip" data-mention="@文案">@文案</button>
+              <button type="button" class="mention-chip chat-mention-chip" data-mention="@全体">@全体</button>
+            </div>
+            <div class="composer-box">
+              <div id="chat-paste-preview" class="comment-paste-preview hidden">
+                <img id="chat-paste-img" alt="待发送图片" />
+                <button type="button" id="btn-clear-chat-img" class="btn-secondary btn-sm">移除</button>
+              </div>
+              <textarea id="chat-input" rows="2" placeholder="输入消息，Enter 发送，Shift+Enter 换行，支持 Ctrl+V 贴图"></textarea>
+              <div class="row-between composer-tools">
+                <label class="btn-ghost btn-sm" title="发送图片">
+                  <svg class="i"><use href="#i-image" /></svg>
+                  发图片
+                  <input id="chat-img-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+                </label>
+                <button type="submit" class="btn-primary btn-sm">
+                  <span>发送</span>
+                  <svg class="i-arrow-sm" viewBox="0 0 16 12" aria-hidden="true"><rect y="5" width="14" height="2" /><rect x="9" y="1" width="7" height="2" transform="rotate(45 9 2)" /><rect x="9" y="9" width="7" height="2" transform="rotate(-45 9 10)" /></svg>
+                </button>
+              </div>
+            </div>
+          </form>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 提需求弹窗 -->
+  <div id="create-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-head-title">
+          <span class="solid-tag">NEW REQUEST</span>
+          <h2>提一个需求 / 问题</h2>
+        </div>
+        <button class="btn-icon" data-close-modal="create-modal" aria-label="关闭"><svg class="i"><use href="#i-x" /></svg></button>
+      </div>
+      <form id="create-card-form" class="modal-body">
+        <div class="field">
+          <label for="new-title">要解决什么问题 // SUBJECT</label>
+          <input id="new-title" class="input-lg" type="text" required maxlength="120" placeholder="一句话说明白需要做什么或确认什么" />
+        </div>
+
+        <div class="field-row-2">
+          <div class="field">
+            <label for="new-assignee">交给谁解决 // ASSIGNEE</label>
+            <select id="new-assignee"></select>
+          </div>
+          <div class="field">
+            <label for="new-priority">优先级 // PRIORITY</label>
+            <select id="new-priority">
+              <option value="normal">常规</option>
+              <option value="high">重要</option>
+              <option value="urgent">紧急</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="new-desc">补充说明（可选，可 @策划 @程序 @美术 @文案）</label>
+          <textarea id="new-desc" rows="4" placeholder="尺寸、数值、文案要求或上下文..."></textarea>
+        </div>
+
+        <div class="field blocker-field">
+          <label class="checkbox-row">
+            <input id="new-blocked" type="checkbox" />
+            <span>这是一个卡点（阻塞了后续开发）</span>
+          </label>
+          <input id="new-blocker-note" class="hidden" type="text" maxlength="200" placeholder="说明卡在哪里..." />
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" data-close-modal="create-modal">取消</button>
+          <button type="submit" class="btn-primary">
+            <span>发给对方</span>
+            <svg class="i-arrow-sm" viewBox="0 0 16 12" aria-hidden="true"><rect y="5" width="14" height="2" /><rect x="9" y="1" width="7" height="2" transform="rotate(45 9 2)" /><rect x="9" y="9" width="7" height="2" transform="rotate(-45 9 10)" /></svg>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 详情抽屉 -->
+  <div id="detail-backdrop" class="drawer-backdrop hidden">
+    <aside id="detail-drawer" class="detail-drawer" aria-label="问题详情">
+      <div class="drawer-head">
+        <div class="drawer-head-left">
+          <span id="detail-id-tag" class="meta-chip meta-chip-ink">#001</span>
+          <span id="detail-readonly-tag" class="meta-chip hidden">只读</span>
+          <span id="detail-flow-tag" class="mono-sub">程序 → 策划</span>
+        </div>
+        <div class="drawer-head-right">
+          <button id="btn-delete-card" class="btn-danger-text">删除</button>
+          <button id="btn-close-detail" class="btn-icon" aria-label="关闭"><svg class="i"><use href="#i-x" /></svg></button>
+        </div>
+      </div>
+
+      <div class="drawer-scroll">
+        <!-- 流程动作条 1：待接取 -> 确认接取 -->
+        <section id="detail-accept-bar" class="action-bar hidden">
+          <div id="accept-bar-text" class="action-bar-text"></div>
+          <button id="btn-accept-card" class="btn-action-cta">确认接取</button>
+        </section>
+
+        <!-- 流程动作条 2：进行中 -> 交付给发起者验收 -->
+        <section id="detail-deliver-bar" class="action-bar-col hidden">
+          <div id="deliver-bar-title" class="action-bar-title">完成后交付验收</div>
+          <div class="action-input-row">
+            <input id="deliver-note" type="text" maxlength="200" placeholder="交付说明（可选，如：稿件已上传附件）" />
+            <button id="btn-deliver-card" class="btn-action-cta">交付验收</button>
+          </div>
+        </section>
+
+        <!-- 流程动作条 3：待验收 -> 发起者决定是否完成 -->
+        <section id="detail-review-bar" class="action-bar-col action-bar-review hidden">
+          <div id="review-bar-title" class="action-bar-title">已交付，请决定是否完成</div>
+          <div class="action-input-row">
+            <input id="review-note" type="text" maxlength="200" placeholder="验收备注或退回修改意见（可选）" />
+            <button id="btn-reject-card" class="btn-action-ghost">退回修改</button>
+            <button id="btn-approve-card" class="btn-action-cta">确认完成</button>
+          </div>
+        </section>
+
+        <!-- 流程动作条 4：已完成 -> 发起者可重新打回 -->
+        <section id="detail-reopen-bar" class="action-bar action-bar-done hidden">
+          <div class="action-bar-text"><svg class="i"><use href="#i-check" /></svg>该任务已验收完成</div>
+          <button id="btn-reopen-card" class="btn-action-ghost btn-sm">退回重新修改</button>
+        </section>
+
+        <!-- 只读需求展示 -->
+        <section id="detail-readonly-section" class="detail-block hidden">
+          <h3 id="ro-title" class="ro-title"></h3>
+          <div id="ro-meta" class="ro-meta"></div>
+          <div id="ro-blocker" class="issue-blocker hidden"></div>
+          <div id="ro-desc" class="ro-desc"></div>
+          <div id="ro-updated-at" class="mono-sub"></div>
+        </section>
+
+        <!-- 执行人卡点标记 -->
+        <section id="detail-blocker-section" class="detail-block hidden">
+          <div class="row-between">
+            <label class="checkbox-row">
+              <input id="assignee-blocked" type="checkbox" />
+              <span>遇到卡点（需要他人配合或确认）</span>
+            </label>
+            <button id="btn-save-blocker" class="btn-secondary btn-sm">更新卡点</button>
+          </div>
+          <input id="assignee-blocker-note" class="hidden" type="text" maxlength="200" placeholder="说明卡在哪里..." />
+        </section>
+
+        <!-- 自建任务可编辑表单 -->
+        <section id="detail-edit-section" class="detail-block hidden">
+          <input id="detail-title" class="detail-title-input" type="text" maxlength="120" />
+
+          <div class="field-row-2">
+            <div class="field">
+              <label for="detail-priority">优先级 // PRIORITY</label>
+              <select id="detail-priority">
+                <option value="normal">常规</option>
+                <option value="high">重要</option>
+                <option value="urgent">紧急</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>当前状态 // STATE</label>
+              <div class="status-readonly-pill"><i class="lime-sq"></i>进行中</div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="detail-desc">需求说明 // SPECIFICATION</label>
+            <textarea id="detail-desc" rows="4" placeholder="补充细节..."></textarea>
+          </div>
+
+          <div class="field">
+            <label class="checkbox-row">
+              <input id="detail-blocked" type="checkbox" />
+              <span>标记为卡点</span>
+            </label>
+            <input id="detail-blocker-note" class="hidden" type="text" maxlength="200" placeholder="卡点说明..." />
+          </div>
+
+          <div class="row-between">
+            <span id="detail-updated-at" class="mono-sub"></span>
+            <button id="btn-save-detail" class="btn-secondary btn-sm">保存修改</button>
+          </div>
+        </section>
+
+        <!-- 转交其他人 -->
+        <section id="detail-handoff-section" class="detail-block hidden">
+          <div class="block-title"><span class="solid-tag-sm">HANDOFF</span> 转派给其他队友</div>
+          <div class="handoff-row">
+            <select id="handoff-to-role" aria-label="转派对象"></select>
+            <input id="handoff-note" type="text" maxlength="200" placeholder="转派说明（可选）" />
+            <button id="btn-handoff" class="btn-secondary btn-sm">转派</button>
+          </div>
+        </section>
+
+        <!-- 附件 -->
+        <section id="dropzone" class="detail-block">
+          <div class="row-between">
+            <span class="block-title"><span class="solid-tag-sm">FILES</span> 附件</span>
+            <label id="btn-upload-attachment" class="btn-secondary btn-sm">
+              <svg class="i"><use href="#i-upload" /></svg>
+              上传文件（可粘贴截图）
+              <input
+                id="attachment-file-input"
+                type="file"
+                multiple
+                accept=".png,.jpg,.jpeg,.webp,.gif,.zip,.7z,.rar,.xlsx,.xls,.csv,.docx,.doc,.pdf,.txt,.md,.json,.psd,.ase,.aseprite,.wav,.ogg,.mp3,.gd,.tres,.tscn,.log"
+                hidden
+              />
+            </label>
+          </div>
+          <div id="attachments-empty" class="attachments-empty muted-text hidden">暂无附件，支持上传或拖入图片、zip/7z/rar 压缩包及文档（单文件上限 100MB）</div>
+          <div id="attachments-grid" class="attachments-grid hidden"></div>
+          <div id="attachments-files" class="attachments-files hidden"></div>
+        </section>
+
+        <!-- 讨论 -->
+        <section class="detail-block comments-block">
+          <div class="row-between">
+            <span class="block-title"><span class="solid-tag-sm">LOG</span> 讨论</span>
+            <span id="comment-count-label" class="mono-sub">0 条</span>
+          </div>
+          <div id="comments-list" class="comments-list"></div>
+          <form id="comment-form" class="comment-composer">
+            <div class="mention-bar">
+              <button type="button" class="mention-chip" data-mention="@策划">@策划</button>
+              <button type="button" class="mention-chip" data-mention="@程序">@程序</button>
+              <button type="button" class="mention-chip" data-mention="@美术">@美术</button>
+              <button type="button" class="mention-chip" data-mention="@文案">@文案</button>
+              <button type="button" class="mention-chip" data-mention="@全体">@全体</button>
+            </div>
+            <div class="composer-box">
+              <div id="comment-paste-preview" class="comment-paste-preview hidden">
+                <img id="comment-paste-img" alt="待发送图片" />
+                <button type="button" id="btn-clear-comment-img" class="btn-secondary btn-sm">移除</button>
+              </div>
+              <textarea id="comment-input" rows="3" placeholder="在这里讨论，支持 Ctrl+V 贴图，Ctrl+Enter 发送"></textarea>
+              <div class="row-between composer-tools">
+                <div class="composer-tools-l">
+                  <label class="btn-ghost btn-sm" title="发送图片">
+                    <svg class="i"><use href="#i-image" /></svg>
+                    发图片
+                    <input id="comment-img-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+                  </label>
+                  <span class="mono-sub composer-shortcut"><kbd>CTRL</kbd> + <kbd>ENTER</kbd> 发送</span>
+                </div>
+                <button type="submit" class="btn-primary btn-sm">
+                  <span>发送</span>
+                  <svg class="i-arrow-sm" viewBox="0 0 16 12" aria-hidden="true"><rect y="5" width="14" height="2" /><rect x="9" y="1" width="7" height="2" transform="rotate(45 9 2)" /><rect x="9" y="9" width="7" height="2" transform="rotate(-45 9 10)" /></svg>
+                </button>
+              </div>
+            </div>
+          </form>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 通知抽屉 -->
+  <div id="activity-backdrop" class="drawer-backdrop hidden">
+    <aside class="activity-drawer" aria-label="通知与动态">
+      <div class="drawer-head">
+        <div class="drawer-head-left">
+          <span class="solid-tag">DISPATCH</span>
+          <h2>通知</h2>
+        </div>
+        <div class="drawer-head-right">
+          <button id="btn-close-activity" class="btn-icon" aria-label="关闭"><svg class="i"><use href="#i-x" /></svg></button>
+        </div>
+      </div>
+      <div class="activity-tabs">
+        <button class="activity-tab active" data-tab="mentions">与我相关</button>
+        <button class="activity-tab" data-tab="all">全部动态</button>
+      </div>
+      <div id="activity-list" class="activity-list"></div>
+    </aside>
+  </div>
+
+  <!-- 图片预览 -->
+  <div id="lightbox" class="lightbox hidden">
+    <button id="lightbox-close" class="lightbox-close" aria-label="关闭"><svg class="i"><use href="#i-x" /></svg></button>
+    <img id="lightbox-img" alt="预览" />
+    <div class="lightbox-bar">
+      <span id="lightbox-caption"></span>
+      <a id="lightbox-download" class="btn-action-cta btn-sm" download><svg class="i"><use href="#i-download" /></svg>下载原图</a>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="/app.js?v=20261201m1"></script>
+</body>
+</html>

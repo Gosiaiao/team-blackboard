@@ -1,0 +1,8 @@
+.git
+.gitignore
+.gdignore
+.env
+data
+node_modules
+README.md
+docker-compose.yml

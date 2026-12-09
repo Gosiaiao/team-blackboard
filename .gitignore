@@ -1,0 +1,9 @@
+node_modules/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/passcode.txt
+data/admin-key.txt
+data/uploads/*
+!data/uploads/.gitkeep
+.env

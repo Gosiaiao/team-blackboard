@@ -1,0 +1,13 @@
+{
+  "name": "team-blackboard",
+  "version": "1.0.0",
+  "description": "面向策划/程序/美术/文案的多房间轻量团队协作黑板（零依赖 Node.js + SQLite）",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server/index.js"
+  }
+}
