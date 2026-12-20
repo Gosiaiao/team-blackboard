@@ -6,10 +6,13 @@ import {
   PORT,
   HOST,
   PUBLIC_DIR,
+  DIST_DIR,
   UPLOAD_DIR,
   MAX_UPLOAD_BYTES,
   ALLOWED_FILE_TYPES,
   INLINE_IMAGE_EXTS,
+  INLINE_VIDEO_EXTS,
+  INLINE_AUDIO_EXTS,
   ADMIN_KEY,
   ROLES,
   STATUSES,
@@ -206,6 +209,7 @@ const STATIC_MIME = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -213,7 +217,14 @@ const STATIC_MIME = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
-  '.ico': 'image/x-icon'
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg'
 };
 
 function streamBodyToFile(req, destPath, maxBytes) {
@@ -266,7 +277,72 @@ function streamBodyToFile(req, destPath, maxBytes) {
   });
 }
 
-function serveUploadedFile(res, fullPath, storedName, forceDownload = false) {
+function streamRangeFile(req, res, fullPath, stat, contentType, cacheControl) {
+  const baseHeaders = {
+    'Content-Type': contentType,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': cacheControl,
+    'X-Content-Type-Options': 'nosniff'
+  };
+
+  const rangeHeader = req.headers.range;
+  if (rangeHeader) {
+    const match = String(rangeHeader).trim().match(/^bytes=(\d*)-(\d*)$/);
+    if (!match || (match[1] === '' && match[2] === '') || stat.size === 0) {
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return;
+    }
+
+    let start;
+    let end;
+    if (match[1] === '') {
+      const suffixLen = Number(match[2]);
+      if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+        res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+        res.end();
+        return;
+      }
+      start = Math.max(0, stat.size - suffixLen);
+      end = stat.size - 1;
+    } else {
+      start = Number(match[1]);
+      end = match[2] === '' ? stat.size - 1 : Math.min(Number(match[2]), stat.size - 1);
+    }
+
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= stat.size || start > end) {
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return;
+    }
+
+    res.writeHead(206, {
+      ...baseHeaders,
+      'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      'Content-Length': end - start + 1
+    });
+    const stream = fs.createReadStream(fullPath, { start, end });
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    stream.pipe(res);
+    return;
+  }
+
+  res.writeHead(200, {
+    ...baseHeaders,
+    'Content-Length': stat.size
+  });
+  const stream = fs.createReadStream(fullPath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  });
+  stream.pipe(res);
+}
+
+function serveUploadedFile(req, res, fullPath, storedName, forceDownload = false) {
   fs.stat(fullPath, (err, stat) => {
     if (err || !stat.isFile()) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -276,7 +352,21 @@ function serveUploadedFile(res, fullPath, storedName, forceDownload = false) {
     const ext = path.extname(storedName).toLowerCase();
     const record = getAttachmentByStoredName(storedName);
     const originalName = record?.filename || storedName;
-    const isInlineImage = INLINE_IMAGE_EXTS.has(ext) && (!record || INLINE_IMAGE_EXTS.has(path.extname(record.stored_name).toLowerCase()));
+    const storedExt = record ? path.extname(record.stored_name).toLowerCase() : ext;
+    const isInlineImage = INLINE_IMAGE_EXTS.has(ext) && INLINE_IMAGE_EXTS.has(storedExt);
+    const isInlineMedia = (INLINE_VIDEO_EXTS.has(ext) && INLINE_VIDEO_EXTS.has(storedExt))
+      || (INLINE_AUDIO_EXTS.has(ext) && INLINE_AUDIO_EXTS.has(storedExt));
+
+    if (!forceDownload && isInlineMedia) {
+      return streamRangeFile(
+        req,
+        res,
+        fullPath,
+        stat,
+        ALLOWED_FILE_TYPES[ext] || 'application/octet-stream',
+        'public, max-age=31536000, immutable'
+      );
+    }
 
     const headers = {
       'Content-Length': stat.size,
@@ -302,14 +392,26 @@ function serveUploadedFile(res, fullPath, storedName, forceDownload = false) {
   });
 }
 
-function serveFile(res, filePath, cacheControl = 'no-cache') {
+function serveFile(req, res, filePath, cacheControl = 'no-cache') {
+  const ext = path.extname(filePath).toLowerCase();
+  if (INLINE_VIDEO_EXTS.has(ext) || INLINE_AUDIO_EXTS.has(ext)) {
+    fs.stat(filePath, (err, stat) => {
+      if (err || !stat.isFile()) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+        return;
+      }
+      streamRangeFile(req, res, filePath, stat, STATIC_MIME[ext] || 'application/octet-stream', cacheControl);
+    });
+    return;
+  }
+
   fs.readFile(filePath, (err, content) => {
     if (err) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not Found');
       return;
     }
-    const ext = path.extname(filePath).toLowerCase();
     res.writeHead(200, {
       'Content-Type': STATIC_MIME[ext] || 'application/octet-stream',
       'Cache-Control': cacheControl,
@@ -860,7 +962,7 @@ async function handleApi(req, res, urlObj) {
 
     if (!ext || !ALLOWED_FILE_TYPES[ext]) {
       return sendJson(res, 400, {
-        error: '不支持该文件格式（支持 zip/7z/rar、图片、文档/表格、psd/aseprite、音频及文本）'
+        error: '不支持该文件格式（支持 zip/7z/rar、图片、mp4/webm/mov 视频、音频、文档/表格、psd/aseprite 及文本）'
       });
     }
 
@@ -1030,24 +1132,44 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const forceDownload = urlObj.searchParams.get('download') === '1';
-      return serveUploadedFile(res, fullPath, filename, forceDownload);
+      return serveUploadedFile(req, res, fullPath, filename, forceDownload);
     }
 
     if (req.method === 'GET') {
+      const distIndex = path.join(DIST_DIR, 'index.html');
+      if (fs.existsSync(distIndex)) {
+        const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+        const fullPath = path.resolve(DIST_DIR, rel);
+        const distRoot = path.resolve(DIST_DIR);
+        if (!fullPath.startsWith(distRoot + path.sep) && fullPath !== distRoot) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
+        if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+          const cacheControl = pathname.startsWith('/assets/')
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache';
+          return serveFile(req, res, fullPath, cacheControl);
+        }
+        return serveFile(req, res, distIndex, 'no-cache');
+      }
+
       if (pathname === '/admin' || pathname === '/admin/') {
-        return serveFile(res, path.join(PUBLIC_DIR, 'admin.html'), 'no-cache');
+        return serveFile(req, res, path.join(PUBLIC_DIR, 'admin.html'), 'no-cache');
       }
       const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
       const fullPath = path.resolve(PUBLIC_DIR, rel);
-      if (!fullPath.startsWith(path.resolve(PUBLIC_DIR))) {
+      const pubRoot = path.resolve(PUBLIC_DIR);
+      if (!fullPath.startsWith(pubRoot + path.sep) && fullPath !== pubRoot) {
         res.writeHead(403);
         res.end('Forbidden');
         return;
       }
       if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
-        return serveFile(res, fullPath, 'no-cache');
+        return serveFile(req, res, fullPath, 'no-cache');
       }
-      return serveFile(res, path.join(PUBLIC_DIR, 'index.html'), 'no-cache');
+      return serveFile(req, res, path.join(PUBLIC_DIR, 'index.html'), 'no-cache');
     }
 
     res.writeHead(405);

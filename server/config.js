@@ -12,6 +12,7 @@ export const DATA_DIR = process.env.DATA_DIR && process.env.DATA_DIR.trim()
   : path.join(ROOT_DIR, 'data');
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 export const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+export const DIST_DIR = path.join(ROOT_DIR, 'dist');
 export const DB_PATH = path.join(DATA_DIR, 'blackboard.db');
 export const ADMIN_KEY_FILE = path.join(DATA_DIR, 'admin-key.txt');
 
@@ -64,6 +65,9 @@ export const ALLOWED_FILE_TYPES = {
   '.wav': 'audio/wav',
   '.ogg': 'audio/ogg',
   '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
   '.gd': 'text/plain',
   '.tres': 'text/plain',
   '.tscn': 'text/plain',
@@ -71,6 +75,8 @@ export const ALLOWED_FILE_TYPES = {
 };
 
 export const INLINE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+export const INLINE_VIDEO_EXTS = new Set(['.mp4', '.webm']);
+export const INLINE_AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg']);
 
 export const ROLES = [
   { id: 'planner', label: '策划', emoji: '📐', color: '#f6d365', noteBg: '#fff5c4', ink: '#5a4308' },

@@ -701,10 +701,19 @@ export function getCardDetail(cardId) {
   `).all(cardId).map((a) => ({
     ...a,
     is_image: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(a.mime_type),
+    is_video: ['video/mp4', 'video/webm'].includes(a.mime_type),
+    is_audio: ['audio/mpeg', 'audio/wav', 'audio/ogg'].includes(a.mime_type),
     url: `/uploads/${a.stored_name}`
   }));
 
-  return { ...card, comments, attachments };
+  const history = db.prepare(`
+    SELECT id, actor_id, actor_role, actor_name, action, summary, created_at
+    FROM activities
+    WHERE card_id = ?
+    ORDER BY id ASC
+  `).all(cardId);
+
+  return { ...card, comments, attachments, history };
 }
 
 export function createCard({
@@ -816,6 +825,25 @@ export function updateCard(cardId, patch, actor) {
       summary: nextBlocked
         ? `${actor.name} 将「${nextTitle}」标记为卡点${nextBlockerNote ? `（${nextBlockerNote}）` : ''}`
         : `${actor.name} 解除了「${nextTitle}」的卡点标记`
+    });
+  } else if (nextTitle !== existing.title || nextDesc !== existing.description || nextPriority !== existing.priority) {
+    const changes = [];
+    if (nextTitle !== existing.title) changes.push('标题');
+    if (nextDesc !== existing.description) changes.push('说明');
+    if (nextPriority !== existing.priority) {
+      const pLabel = { urgent: '紧急', high: '重要', normal: '常规' };
+      changes.push(`优先级 ${pLabel[existing.priority] || existing.priority} → ${pLabel[nextPriority] || nextPriority}`);
+    }
+    activity = recordActivity({
+      room_id: existing.room_id,
+      actor_id: actor.id,
+      actor_role: actor.role,
+      actor_name: actor.name,
+      action: 'card_updated',
+      card_id: cardId,
+      card_title: nextTitle,
+      target_member_ids: [],
+      summary: `${actor.name} 更新了「${nextTitle}」（${changes.join('、')}）`
     });
   }
 
@@ -1129,6 +1157,8 @@ export function addAttachment(cardId, { filename, stored_name, mime_type, size }
       size,
       created_at: now,
       is_image: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mime_type),
+      is_video: ['video/mp4', 'video/webm'].includes(mime_type),
+      is_audio: ['audio/mpeg', 'audio/wav', 'audio/ogg'].includes(mime_type),
       url: `/uploads/${stored_name}`
     },
     card: getCardDetail(cardId),
