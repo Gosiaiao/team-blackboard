@@ -84,24 +84,45 @@ export function verifyToken(token) {
   }
 }
 
-export function createAdminToken() {
-  const payload = { admin: true, iat: Date.now() };
+export function generateRoomAdminKey(roomId) {
+  return `rmk_${String(roomId)}_${crypto.randomBytes(12).toString('hex')}`;
+}
+
+export function parseRoomAdminKeyRoomId(rawKey) {
+  const cleaned = String(rawKey || '').trim();
+  const m = cleaned.match(/^rmk_(r_[a-zA-Z0-9_-]+)_[a-f0-9]{16,}$/i);
+  return m ? m[1] : null;
+}
+
+export function createAdminToken({ scope = 'super', room_id = null } = {}) {
+  const normalizedScope = scope === 'room' ? 'room' : 'super';
+  const payload = {
+    admin: true,
+    scope: normalizedScope,
+    room_id: normalizedScope === 'room' ? String(room_id || '') : null,
+    iat: Date.now()
+  };
   const encoded = base64UrlEncode(JSON.stringify(payload));
   const sig = sign(encoded, ADMIN_TOKEN_SECRET);
   return `${encoded}.${sig}`;
 }
 
 export function verifyAdminToken(token) {
-  if (!token || typeof token !== 'string') return false;
+  if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   const expectedSig = sign(encoded, ADMIN_TOKEN_SECRET);
-  if (!verifySecret(sig, expectedSig)) return false;
+  if (!verifySecret(sig, expectedSig)) return null;
   try {
     const payload = JSON.parse(base64UrlDecode(encoded));
-    return Boolean(payload && payload.admin === true);
+    if (!payload || payload.admin !== true) return null;
+    if (payload.scope === 'room') {
+      if (!payload.room_id) return null;
+      return { scope: 'room', room_id: String(payload.room_id) };
+    }
+    return { scope: 'super', room_id: null };
   } catch {
-    return false;
+    return null;
   }
 }

@@ -39,11 +39,17 @@ function bindStoreHooks(s) {
 }
 
 watch(
-  () => [props.demoMode, route.query.room],
-  async ([isDemo, roomQuery]) => {
+  () => [props.demoMode, route.params.roomId, route.query.room],
+  async ([isDemo, roomParam, roomQuery]) => {
     const s = useBoardStore(isDemo);
     bindStoreHooks(s);
-    await s.init(typeof roomQuery === 'string' ? roomQuery : '');
+    const urlRoom =
+      typeof roomParam === 'string' && roomParam
+        ? roomParam
+        : typeof roomQuery === 'string'
+          ? roomQuery
+          : '';
+    await s.init(urlRoom);
   },
   { immediate: true }
 );

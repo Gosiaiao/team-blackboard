@@ -232,6 +232,20 @@ export function isCoarsePointer() {
   return window.matchMedia('(pointer: coarse)').matches;
 }
 
+export function parseRoomCodeInput(raw) {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return '';
+  const queryMatch = cleaned.match(/[?&]room=([a-zA-Z0-9_-]+)/);
+  if (queryMatch) return queryMatch[1];
+  const pathMatch = cleaned.match(/\/r\/([a-zA-Z0-9_-]+)/);
+  if (pathMatch) return pathMatch[1];
+  return cleaned;
+}
+
+export function isRoomAdminKeyFormat(raw) {
+  return /^rmk_r_[a-zA-Z0-9_-]+_[a-f0-9]{16,}$/i.test(String(raw || '').trim());
+}
+
 export async function copyText(text) {
   try {
     if (navigator.clipboard && window.isSecureContext) {

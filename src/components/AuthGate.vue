@@ -1,16 +1,30 @@
 <script setup>
-import { ref, computed, watch } from 'vue';
-import { RouterLink } from 'vue-router';
+import { ref, computed, watch, onBeforeUnmount } from 'vue';
+import { RouterLink, useRouter } from 'vue-router';
 import { useClock } from '../composables/useClock.js';
 import { useTheme } from '../composables/useTheme.js';
-import { ROLE_COLORS, ROLE_CODES, LAST_NAME_KEY } from '../utils/format.js';
+import {
+  ROLE_COLORS,
+  ROLE_CODES,
+  LAST_NAME_KEY,
+  ADMIN_TOKEN_KEY,
+  parseRoomCodeInput,
+  isRoomAdminKeyFormat
+} from '../utils/format.js';
 
 const props = defineProps({
   store: { type: Object, required: true }
 });
 
+const router = useRouter();
 const { hm, sec, dateStr } = useClock();
 const { themeLabel, toggleTheme } = useTheme();
+
+const roomInput = ref('');
+const resolvedRoom = ref(null);
+const lookupState = ref('idle'); // idle | loading | found | not_found | admin_key
+const lookupMessage = ref('');
+const memberCheck = ref({ exists: false, has_password: false, role: null });
 
 const nickname = ref('');
 const password = ref('');
@@ -19,45 +33,160 @@ const passcode = ref('');
 const errorMsg = ref('');
 const submitting = ref(false);
 
+let lookupTimer = null;
+let memberTimer = null;
+let lookupSeq = 0;
+let memberSeq = 0;
+
 try {
   nickname.value = localStorage.getItem(LAST_NAME_KEY) || '';
 } catch {}
 
-const rooms = computed(() => props.store.state.meta?.rooms || []);
-const roles = computed(() => props.store.state.meta?.roles || []);
+if (props.store.state.selectedAuthRoomId) {
+  roomInput.value = props.store.state.selectedAuthRoomId;
+}
 
-const selectedRoom = computed(() => {
-  if (!rooms.value.length) return null;
-  return rooms.value.find((r) => r.id === props.store.state.selectedAuthRoomId) || rooms.value[0];
+const roles = computed(() => props.store.state.meta?.roles || []);
+const isAdminKeyMode = computed(() => lookupState.value === 'admin_key');
+
+const roleConflictMsg = computed(() => {
+  if (!memberCheck.value?.exists || !memberCheck.value.role) return '';
+  if (memberCheck.value.role === props.store.state.selectedAuthRole) return '';
+  const belongLabel = props.store.getRole(memberCheck.value.role).label;
+  return `提示：昵称「${effectiveNickname.value}」在该房间已属于${belongLabel}，请切换职能或更换称呼`;
 });
 
-watch(
-  rooms,
-  (list) => {
-    if (!list.length) {
-      props.store.state.selectedAuthRoomId = '';
-    } else if (!list.some((r) => r.id === props.store.state.selectedAuthRoomId)) {
-      props.store.state.selectedAuthRoomId = list[0].id;
+const effectiveNickname = computed(() => {
+  const roleLabel = props.store.getRole(props.store.state.selectedAuthRole).label;
+  return nickname.value.trim() || roleLabel;
+});
+
+const isFirstTime = computed(() => {
+  if (!resolvedRoom.value || isAdminKeyMode.value) return false;
+  return !memberCheck.value?.has_password;
+});
+
+const submitLabel = computed(() => {
+  if (isAdminKeyMode.value) return '验证密钥跳转管理台';
+  if (!resolvedRoom.value) return '请先定位房间';
+  return isFirstTime.value ? '首次进入' : '进入';
+});
+
+const submitDisabled = computed(() => {
+  if (submitting.value) return true;
+  if (isAdminKeyMode.value) return false;
+  return !resolvedRoom.value;
+});
+
+async function performLookup(rawVal) {
+  const trimmed = String(rawVal || '').trim();
+  const seq = ++lookupSeq;
+  errorMsg.value = '';
+
+  if (!trimmed) {
+    resolvedRoom.value = null;
+    lookupState.value = 'idle';
+    lookupMessage.value = '';
+    memberCheck.value = { exists: false, has_password: false, role: null };
+    props.store.state.selectedAuthRoomId = '';
+    return;
+  }
+
+  if (isRoomAdminKeyFormat(trimmed)) {
+    resolvedRoom.value = null;
+    lookupState.value = 'admin_key';
+    lookupMessage.value = '检测到房间独立管理密钥（rmk_...），可直接进入该房间的隔离管理台';
+    memberCheck.value = { exists: false, has_password: false, role: null };
+    return;
+  }
+
+  const code = parseRoomCodeInput(trimmed);
+  lookupState.value = 'loading';
+  lookupMessage.value = '正在检索房间...';
+  try {
+    const room = await props.store.lookupRoom(code);
+    if (seq !== lookupSeq) return;
+    if (room) {
+      resolvedRoom.value = room;
+      lookupState.value = 'found';
+      lookupMessage.value = `已定位房间：${room.name}（${room.member_count}人）`;
+      props.store.state.selectedAuthRoomId = room.id;
+      scheduleMemberCheck();
+    } else {
+      resolvedRoom.value = null;
+      lookupState.value = 'not_found';
+      lookupMessage.value = '未找到该房间，请核对房间码或邀请链接';
+      memberCheck.value = { exists: false, has_password: false, role: null };
     }
+  } catch (err) {
+    if (seq !== lookupSeq) return;
+    resolvedRoom.value = null;
+    lookupState.value = 'not_found';
+    lookupMessage.value = err.message || '未找到该房间，请核对房间码或邀请链接';
+    memberCheck.value = { exists: false, has_password: false, role: null };
+  }
+}
+
+async function performMemberCheck() {
+  if (!resolvedRoom.value) return;
+  const seq = ++memberSeq;
+  try {
+    const info = await props.store.checkMemberStatus(resolvedRoom.value.id, effectiveNickname.value);
+    if (seq !== memberSeq) return;
+    memberCheck.value = {
+      exists: Boolean(info?.exists),
+      has_password: Boolean(info?.has_password),
+      role: info?.role || null
+    };
+  } catch {
+    if (seq !== memberSeq) return;
+    memberCheck.value = { exists: false, has_password: false, role: null };
+  }
+}
+
+function scheduleLookup(val) {
+  if (lookupTimer) clearTimeout(lookupTimer);
+  lookupTimer = setTimeout(() => performLookup(val), 250);
+}
+
+function scheduleMemberCheck() {
+  if (memberTimer) clearTimeout(memberTimer);
+  memberTimer = setTimeout(() => performMemberCheck(), 200);
+}
+
+watch(
+  roomInput,
+  (val) => {
+    const trimmed = String(val || '').trim();
+    if (!trimmed) {
+      performLookup('');
+      return;
+    }
+    if (isRoomAdminKeyFormat(trimmed)) {
+      performLookup(trimmed);
+      return;
+    }
+    scheduleLookup(trimmed);
   },
   { immediate: true }
 );
 
-const roleMembers = computed(() => {
-  return (selectedRoom.value?.members || []).filter((m) => m.role === props.store.state.selectedAuthRole);
-});
+watch(
+  () => props.store.state.selectedAuthRoomId,
+  (newId) => {
+    if (!newId) return;
+    if (resolvedRoom.value?.id === newId) return;
+    if (isRoomAdminKeyFormat(roomInput.value)) return;
+    if (parseRoomCodeInput(roomInput.value) !== newId) {
+      roomInput.value = newId;
+    }
+  }
+);
 
-const isFirstTime = computed(() => {
-  if (!rooms.value.length) return false;
-  const roleLabel = props.store.getRole(props.store.state.selectedAuthRole).label;
-  const effectiveName = (nickname.value.trim() || roleLabel).toLowerCase();
-  const existing = (selectedRoom.value?.members || []).find((m) => m.name.toLowerCase() === effectiveName);
-  return !existing || !existing.has_password;
-});
-
-const submitLabel = computed(() => {
-  if (!rooms.value.length) return '暂无可用房间';
-  return isFirstTime.value ? '首次进入' : '进入';
+watch(effectiveNickname, () => {
+  if (resolvedRoom.value) {
+    scheduleMemberCheck();
+  }
 });
 
 function selectRole(roleId) {
@@ -65,10 +194,40 @@ function selectRole(roleId) {
   errorMsg.value = '';
 }
 
+async function jumpToAdminWithKey() {
+  const key = roomInput.value.trim();
+  if (!key) return;
+  errorMsg.value = '';
+  submitting.value = true;
+  try {
+    const res = await fetch('/api/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ admin_key: key })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || '管理密钥不正确');
+    }
+    try {
+      sessionStorage.setItem(ADMIN_TOKEN_KEY, data.token);
+    } catch {}
+    router.push('/admin');
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    submitting.value = false;
+  }
+}
+
 async function handleSubmit() {
   errorMsg.value = '';
-  if (!props.store.state.selectedAuthRoomId) {
-    errorMsg.value = '请先由管理员在管理面板创建房间';
+  if (isAdminKeyMode.value) {
+    await jumpToAdminWithKey();
+    return;
+  }
+  if (!resolvedRoom.value) {
+    errorMsg.value = '请先输入有效的房间码或邀请链接';
     return;
   }
   if (isFirstTime.value) {
@@ -80,12 +239,16 @@ async function handleSubmit() {
       errorMsg.value = '两次输入的密码不一致';
       return;
     }
+    if (!passcode.value.trim()) {
+      errorMsg.value = '首次加入房间请输入房间口令';
+      return;
+    }
   }
 
   submitting.value = true;
   try {
     await props.store.enterRoom({
-      room_id: props.store.state.selectedAuthRoomId,
+      room_id: resolvedRoom.value.id,
       role: props.store.state.selectedAuthRole,
       name: nickname.value.trim(),
       password: password.value,
@@ -101,6 +264,11 @@ async function handleSubmit() {
     submitting.value = false;
   }
 }
+
+onBeforeUnmount(() => {
+  if (lookupTimer) clearTimeout(lookupTimer);
+  if (memberTimer) clearTimeout(memberTimer);
+});
 </script>
 
 <template>
@@ -122,7 +290,7 @@ async function handleSubmit() {
           <span class="js-clock-hm">{{ hm }}</span><sup class="js-clock-sec">{{ sec }}</sup>
         </div>
         <div class="clock-date js-clock-date">{{ dateStr }}</div>
-        <div class="clock-node">■ TERMINAL / LOCAL-NODE</div>
+        <div class="clock-node">■ TERMINAL / ISOLATED-NODE</div>
       </div>
     </header>
 
@@ -135,11 +303,11 @@ async function handleSubmit() {
           </p>
         </div>
         <div class="aside-slab">
-          <div class="aside-tag">SYSTEM SPEC</div>
+          <div class="aside-tag">PRIVACY SPEC</div>
           <ul class="aside-log">
-            <li>LINK ESTABLISHED · LOCAL-NODE</li>
-            <li>WORKFLOW · TODO → ACTIVE → REVIEW → DONE</li>
-            <li>ISOLATION · ROLE POOL &amp; DIRECT LINK</li>
+            <li>ROOMS · HIDDEN BY DEFAULT (NO LISTING)</li>
+            <li>ENTRY · ROOM CODE / INVITE LINK / KEY</li>
+            <li>ADMIN · ISOLATED PER-ROOM SECRET (RMK_)</li>
             <li>AUTH MODE · MEMBER KEY + TEAM PASSCODE</li>
           </ul>
         </div>
@@ -166,122 +334,143 @@ async function handleSubmit() {
               <span class="slot-bar"></span>
             </div>
             <div class="auth-tags-r">
-              <span class="outline-tag">GENERAL ACCESS CONTENT</span>
+              <span class="outline-tag">PRIVATE ROOM ENTRY</span>
               <span class="solid-tag">BLACKBOARD.OS</span>
             </div>
           </div>
 
           <div class="auth-title-row">
             <span class="auth-title-bar"><h1>需求黑板</h1></span>
-            <span class="auth-state-box">OPERATOR LOGIN</span>
+            <span class="auth-state-box">{{ isAdminKeyMode ? 'ADMIN KEY' : 'OPERATOR LOGIN' }}</span>
           </div>
 
           <form id="auth-form" class="auth-form" @submit.prevent="handleSubmit">
             <div class="field">
-              <label for="auth-room"><i class="sq-sm"></i>选择房间 // ROOM</label>
-              <select
-                id="auth-room"
-                v-model="props.store.state.selectedAuthRoomId"
-                :disabled="!rooms.length"
-                @change="errorMsg = ''"
-              >
-                <option v-if="!rooms.length" value="">（尚未创建房间）</option>
-                <option v-for="r in rooms" :key="r.id" :value="r.id">
-                  {{ r.name }} ({{ r.member_count }}人)
-                </option>
-              </select>
-              <div v-if="!rooms.length" id="auth-no-rooms-hint" class="form-error">
-                暂未创建房间，请先由管理员点击右下角「ADMIN」创建房间并设置口令
+              <label for="auth-room-code"><i class="sq-sm"></i>房间码 / 邀请链接或管理密钥 // ROOM CODE OR KEY</label>
+              <input
+                id="auth-room-code"
+                v-model="roomInput"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="输入房间码、粘贴邀请链接，或输入 rmk_ 管理密钥"
+              />
+              <div v-if="lookupState === 'found'" id="auth-room-status" class="room-lookup-status is-ok">
+                <span>✓ {{ lookupMessage }}</span>
               </div>
-            </div>
-
-            <div class="field">
-              <label><i class="sq-sm"></i>选择职能 // DIVISION</label>
-              <div id="auth-role-grid" class="role-picker-grid">
+              <div v-else-if="lookupState === 'not_found'" id="auth-room-status" class="room-lookup-status is-err">
+                <span>! {{ lookupMessage }}</span>
+              </div>
+              <div v-else-if="lookupState === 'loading'" id="auth-room-status" class="room-lookup-status">
+                <span>{{ lookupMessage }}</span>
+              </div>
+              <div v-else-if="lookupState === 'admin_key'" id="auth-room-status" class="room-lookup-status is-key">
+                <span>{{ lookupMessage }}</span>
                 <button
-                  v-for="r in roles"
-                  :key="r.id"
+                  id="auth-jump-admin-btn"
                   type="button"
-                  class="role-pick-btn"
-                  :class="{ selected: props.store.state.selectedAuthRole === r.id }"
-                  :data-role="r.id"
-                  :style="{ '--role-color': ROLE_COLORS[r.id] || '#75726c' }"
-                  @click="selectRole(r.id)"
+                  class="btn-secondary btn-sm"
+                  :disabled="submitting"
+                  @click="jumpToAdminWithKey"
                 >
-                  <span class="role-pick-code">{{ ROLE_CODES[r.id] || r.id.slice(0, 3).toUpperCase() }}</span>
-                  <span class="role-pick-label">{{ r.label }}</span>
+                  直接进入管理台 →
                 </button>
               </div>
-            </div>
-
-            <div class="field-row-2">
-              <div class="field">
-                <label for="auth-nickname">称呼 // CALLSIGN</label>
-                <input
-                  id="auth-nickname"
-                  v-model="nickname"
-                  type="text"
-                  maxlength="20"
-                  list="auth-name-list"
-                  placeholder="你的昵称"
-                  autocomplete="username"
-                  @input="errorMsg = ''"
-                />
-                <datalist id="auth-name-list">
-                  <option v-for="m in roleMembers" :key="m.id" :value="m.name"></option>
-                </datalist>
-              </div>
-              <div class="field">
-                <label id="auth-password-label" for="auth-password">
-                  {{ isFirstTime ? '设置密码 // SET KEY' : '密码 // ACCESS KEY' }}
-                </label>
-                <input
-                  id="auth-password"
-                  v-model="password"
-                  type="password"
-                  required
-                  :placeholder="isFirstTime ? '设置你的密码（至少4位）' : '输入你的密码'"
-                  autocomplete="current-password"
-                />
+              <div v-else class="room-lookup-hint">
+                <span>输入房间码加入团队，或 </span>
+                <RouterLink to="/admin?mode=create" class="room-create-inline-link">免费创建私有房间 →</RouterLink>
               </div>
             </div>
 
-            <div v-if="isFirstTime" id="auth-first-row" class="field-row-2">
+            <template v-if="!isAdminKeyMode">
               <div class="field">
-                <label for="auth-password-confirm">确认密码 // CONFIRM</label>
-                <input
-                  id="auth-password-confirm"
-                  v-model="passwordConfirm"
-                  type="password"
-                  :required="isFirstTime"
-                  placeholder="再次输入密码"
-                  autocomplete="new-password"
-                />
+                <label><i class="sq-sm"></i>选择职能 // DIVISION</label>
+                <div id="auth-role-grid" class="role-picker-grid">
+                  <button
+                    v-for="r in roles"
+                    :key="r.id"
+                    type="button"
+                    class="role-pick-btn"
+                    :class="{ selected: props.store.state.selectedAuthRole === r.id }"
+                    :data-role="r.id"
+                    :style="{ '--role-color': ROLE_COLORS[r.id] || '#75726c' }"
+                    @click="selectRole(r.id)"
+                  >
+                    <span class="role-pick-code">{{ ROLE_CODES[r.id] || r.id.slice(0, 3).toUpperCase() }}</span>
+                    <span class="role-pick-label">{{ r.label }}</span>
+                  </button>
+                </div>
               </div>
-              <div class="field">
-                <label for="auth-passcode">房间口令 // ROOM KEY</label>
-                <input
-                  id="auth-passcode"
-                  v-model="passcode"
-                  type="password"
-                  :required="isFirstTime"
-                  placeholder="向管理员获取房间口令"
-                />
+
+              <div class="field-row-2">
+                <div class="field">
+                  <label for="auth-nickname">称呼 // CALLSIGN</label>
+                  <input
+                    id="auth-nickname"
+                    v-model="nickname"
+                    type="text"
+                    maxlength="20"
+                    placeholder="你的昵称"
+                    autocomplete="username"
+                    @input="errorMsg = ''"
+                  />
+                </div>
+                <div class="field">
+                  <label id="auth-password-label" for="auth-password">
+                    {{ isFirstTime ? '设置密码 // SET KEY' : '密码 // ACCESS KEY' }}
+                  </label>
+                  <input
+                    id="auth-password"
+                    v-model="password"
+                    type="password"
+                    :required="!isAdminKeyMode"
+                    :placeholder="isFirstTime ? '设置你的密码（至少4位）' : '输入你的密码'"
+                    autocomplete="current-password"
+                  />
+                </div>
               </div>
-            </div>
+
+              <div v-if="roleConflictMsg" class="room-lookup-status is-err">
+                <span>{{ roleConflictMsg }}</span>
+              </div>
+
+              <div v-if="isFirstTime" id="auth-first-row" class="field-row-2">
+                <div class="field">
+                  <label for="auth-password-confirm">确认密码 // CONFIRM</label>
+                  <input
+                    id="auth-password-confirm"
+                    v-model="passwordConfirm"
+                    type="password"
+                    :required="isFirstTime"
+                    placeholder="再次输入密码"
+                    autocomplete="new-password"
+                  />
+                </div>
+                <div class="field">
+                  <label for="auth-passcode">房间口令 // ROOM KEY</label>
+                  <input
+                    id="auth-passcode"
+                    v-model="passcode"
+                    type="password"
+                    :required="isFirstTime"
+                    placeholder="向房间管理员获取口令"
+                  />
+                </div>
+              </div>
+            </template>
 
             <div v-if="errorMsg" id="auth-error" class="form-error">{{ errorMsg }}</div>
 
             <div class="auth-submit-slab">
               <div class="auth-submit-meta">
-                <span>■ AUTHORIZATION</span>
-                <span>LEVEL-A</span>
+                <span>■ {{ isAdminKeyMode ? 'ROOM ADMIN' : 'AUTHORIZATION' }}</span>
+                <span>{{ isAdminKeyMode ? 'LEVEL-R' : 'LEVEL-A' }}</span>
               </div>
               <button
                 id="auth-submit-btn"
                 type="submit"
                 class="btn-rhine-submit"
-                :disabled="!rooms.length || submitting"
+                :disabled="submitDisabled"
               >
                 <span class="submit-label">{{ submitLabel }}</span>
                 <svg class="i-arrow-svg" viewBox="0 0 16 12" aria-hidden="true">
@@ -293,7 +482,7 @@ async function handleSubmit() {
             </div>
           </form>
 
-          <p class="auth-foot">首次加入房间需输入管理员设置的房间口令，之后凭「房间 + 职能 + 称呼 + 密码」登录</p>
+          <p class="auth-foot">房间默认隐藏且互相不可见：成员凭房间码/链接加入，管理员凭独立管理密钥（<code>rmk_...</code>）进入对应管理台</p>
         </div>
       </div>
     </div>
@@ -301,12 +490,14 @@ async function handleSubmit() {
     <footer class="auth-footer">
       <div class="auth-footer-l">
         <span class="footer-bar"></span>
-        <span>BLACKBOARD · SEALED WORKSPACE</span>
+        <span>BLACKBOARD · ISOLATED WORKSPACES</span>
       </div>
       <div class="auth-footer-r">
         <RouterLink to="/home" class="footer-action" style="text-decoration:none;">■ HOME</RouterLink>
         <span class="footer-sep"></span>
         <RouterLink to="/demo" class="footer-action" style="text-decoration:none;">■ DEMO</RouterLink>
+        <span class="footer-sep"></span>
+        <RouterLink to="/admin?mode=create" class="footer-action" style="text-decoration:none;">■ NEW ROOM</RouterLink>
         <span class="footer-sep"></span>
         <RouterLink to="/admin" class="footer-action" style="text-decoration:none;">■ ADMIN</RouterLink>
         <span class="footer-sep"></span>

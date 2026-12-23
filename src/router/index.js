@@ -45,6 +45,13 @@ const routes = [
     meta: { title: '演示沙盒 // 团队对话' }
   },
   {
+    path: '/r/:roomId',
+    name: 'room-entry',
+    component: WorkspaceView,
+    props: { demoMode: false, page: 'mine' },
+    meta: { title: '需求黑板 // WORKSPACE OS' }
+  },
+  {
     path: '/',
     name: 'workspace',
     component: WorkspaceView,

@@ -1,34 +1,69 @@
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue';
-import { RouterLink } from 'vue-router';
+import { ref, computed, watch, onMounted, nextTick } from 'vue';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { useClock } from '../composables/useClock.js';
 import { useTheme } from '../composables/useTheme.js';
 import { showToast } from '../composables/useToast.js';
 import { ADMIN_TOKEN_KEY, copyText, isTouchOrMobile } from '../utils/format.js';
 
+const route = useRoute();
+const router = useRouter();
 const { hm, sec, dateStr } = useClock();
 const { themeLabel, toggleTheme } = useTheme();
 
+const gateMode = ref(route.query.mode === 'create' ? 'create' : 'login'); // login | create
 const token = ref('');
 const keyInput = ref('');
 const keyInputEl = ref(null);
 const loginError = ref('');
+const createError = ref('');
+const creating = ref(false);
 const authenticated = ref(false);
+const scope = ref('room'); // super | room
+const scopedRoomId = ref(null);
 
 const roles = ref([]);
 const rooms = ref([]);
 const newRoomName = ref('');
 const newRoomPasscode = ref('');
 const passcodeDrafts = ref({});
+const secretReveal = ref(null); // { title, roomId, roomName, passcode, adminKey, inviteUrl }
 
 try {
   token.value = sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
 } catch {}
 
+watch(
+  () => route.query.mode,
+  (m) => {
+    if (!authenticated.value) {
+      gateMode.value = m === 'create' ? 'create' : 'login';
+      loginError.value = '';
+      createError.value = '';
+    }
+  }
+);
+
+const isSuperAdmin = computed(() => scope.value === 'super');
 const totalRooms = computed(() => rooms.value.length);
 const totalMembers = computed(() => rooms.value.reduce((sum, r) => sum + r.members.length, 0));
 const totalOnline = computed(() => rooms.value.reduce((sum, r) => sum + r.members.filter((m) => m.online).length, 0));
 const totalActiveCards = computed(() => rooms.value.reduce((sum, r) => sum + r.active_card_count, 0));
+
+function roomInviteUrl(roomId) {
+  return `${window.location.origin}/r/${encodeURIComponent(roomId)}`;
+}
+
+function showSecretCard(title, room, adminKey) {
+  secretReveal.value = {
+    title,
+    roomId: room.id,
+    roomName: room.name,
+    passcode: room.passcode,
+    adminKey,
+    inviteUrl: roomInviteUrl(room.id)
+  };
+}
 
 async function adminApi(url, options = {}) {
   const headers = { ...(options.headers || {}) };
@@ -43,7 +78,7 @@ async function adminApi(url, options = {}) {
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && url !== '/api/admin/login') {
     logoutAdmin(false);
-    throw new Error(data.error || '管理员会话已失效，请重新输入管理员密钥');
+    throw new Error(data.error || '管理会话已失效，请重新输入管理密钥');
   }
   if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
   return data;
@@ -51,18 +86,31 @@ async function adminApi(url, options = {}) {
 
 async function loadOverview() {
   const data = await adminApi('/api/admin/overview');
+  scope.value = data.scope === 'super' ? 'super' : 'room';
+  scopedRoomId.value = data.room_id || null;
   roles.value = data.roles || [];
   rooms.value = data.rooms || [];
 }
 
-function logoutAdmin(ask = true) {
-  if (ask && !confirm('确定退出管理员控制台？')) return;
+function logoutAdmin(ask = true, redirectMode = '') {
+  if (ask && !confirm('确定退出管理控制台？（请确认已妥善保存房间管理密钥）')) return;
   token.value = '';
   authenticated.value = false;
+  scope.value = 'room';
+  scopedRoomId.value = null;
+  rooms.value = [];
+  secretReveal.value = null;
   try {
     sessionStorage.removeItem(ADMIN_TOKEN_KEY);
   } catch {}
-  if (!isTouchOrMobile()) {
+  if (redirectMode === 'create') {
+    gateMode.value = 'create';
+    router.replace({ path: '/admin', query: { mode: 'create' } });
+  } else if (redirectMode === 'login') {
+    gateMode.value = 'login';
+    router.replace({ path: '/admin' });
+  }
+  if (!isTouchOrMobile() && gateMode.value === 'login') {
     nextTick(() => setTimeout(() => keyInputEl.value?.focus(), 30));
   }
 }
@@ -75,6 +123,8 @@ async function handleLogin() {
       json: { admin_key: keyInput.value }
     });
     token.value = data.token;
+    scope.value = data.scope === 'super' ? 'super' : 'room';
+    scopedRoomId.value = data.room_id || null;
     try {
       sessionStorage.setItem(ADMIN_TOKEN_KEY, data.token);
     } catch {}
@@ -86,7 +136,45 @@ async function handleLogin() {
   }
 }
 
-async function handleCreateRoom() {
+async function handlePublicCreateRoom() {
+  createError.value = '';
+  const name = newRoomName.value.trim();
+  const passcode = newRoomPasscode.value.trim();
+  if (!name) {
+    createError.value = '请填写房间名称';
+    return;
+  }
+  creating.value = true;
+  try {
+    const res = await fetch('/api/rooms/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, passcode })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `创建失败 (${res.status})`);
+
+    token.value = data.token;
+    scope.value = 'room';
+    scopedRoomId.value = data.room_id;
+    try {
+      sessionStorage.setItem(ADMIN_TOKEN_KEY, data.token);
+    } catch {}
+    newRoomName.value = '';
+    newRoomPasscode.value = '';
+    rooms.value = data.rooms || (data.room ? [data.room] : []);
+    authenticated.value = true;
+    showSecretCard('私有房间已创建 — 请立即保存管理密钥', data.room, data.admin_key);
+    router.replace({ path: '/admin' });
+    showToast(`已创建房间「${data.room.name}」`);
+  } catch (err) {
+    createError.value = err.message;
+  } finally {
+    creating.value = false;
+  }
+}
+
+async function handleCreateRoomAsSuper() {
   const name = newRoomName.value.trim();
   const passcode = newRoomPasscode.value.trim();
   if (!name) return;
@@ -98,19 +186,29 @@ async function handleCreateRoom() {
     newRoomName.value = '';
     newRoomPasscode.value = '';
     rooms.value = res.rooms;
-    showToast(`已创建房间「${res.room.name}」，口令：${res.room.passcode}`);
+    showSecretCard('新房间已创建 — 请立即保存并分发管理密钥', res.room, res.admin_key);
+    showToast(`已创建房间「${res.room.name}」`);
   } catch (err) {
     showToast(err.message);
   }
 }
 
-function roomInviteUrl(roomId) {
-  return `${window.location.origin}/?room=${encodeURIComponent(roomId)}`;
-}
-
 async function handleCopy(text, okMsg) {
   const ok = await copyText(text);
   if (ok) showToast(okMsg);
+}
+
+async function copyAllCredentials() {
+  if (!secretReveal.value) return;
+  const s = secretReveal.value;
+  const text = [
+    `房间名称：${s.roomName}`,
+    `房间码：${s.roomId}`,
+    `成员直达链接：${s.inviteUrl}`,
+    `房间加入口令：${s.passcode}`,
+    `管理密钥（请勿外泄）：${s.adminKey}`
+  ].join('\n');
+  await handleCopy(text, '已复制完整房间凭证');
 }
 
 async function renameRoom(room) {
@@ -122,6 +220,9 @@ async function renameRoom(room) {
       json: { name: next.trim() }
     });
     rooms.value = res.rooms;
+    if (secretReveal.value?.roomId === room.id) {
+      secretReveal.value.roomName = res.room.name;
+    }
     showToast('房间名称已更新');
   } catch (err) {
     showToast(err.message);
@@ -141,6 +242,9 @@ async function savePasscode(roomId) {
     });
     rooms.value = res.rooms;
     passcodeDrafts.value[roomId] = '';
+    if (secretReveal.value?.roomId === roomId) {
+      secretReveal.value.passcode = res.room.passcode;
+    }
     showToast('房间口令已修改');
   } catch (err) {
     showToast(err.message);
@@ -155,7 +259,52 @@ async function regenPasscode(roomId) {
       json: { regenerate_passcode: true }
     });
     rooms.value = res.rooms;
+    if (secretReveal.value?.roomId === roomId) {
+      secretReveal.value.passcode = res.room.passcode;
+    }
     showToast(`新口令已生成：${res.room.passcode}`);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function rotateAdminKey(room) {
+  if (!confirm(`确认重置房间「${room.name}」的管理密钥？\n重置后旧的 rmk_ 管理密钥立即失效，请立刻保存新密钥！`)) return;
+  try {
+    const res = await adminApi(`/api/admin/rooms/${encodeURIComponent(room.id)}/rotate-admin-key`, {
+      method: 'POST'
+    });
+    rooms.value = res.rooms;
+    showSecretCard('管理密钥已重置 — 旧密钥已失效，请保存新密钥', res.room, res.admin_key);
+    showToast('已生成新的房间管理密钥');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function exportRoom(room) {
+  try {
+    const res = await fetch(`/api/admin/rooms/${encodeURIComponent(room.id)}/export`, {
+      headers: token.value ? { 'X-Admin-Token': token.value } : {}
+    });
+    if (res.status === 401) {
+      logoutAdmin(false);
+      throw new Error('管理会话已失效，请重新登录');
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `导出失败 (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `blackboard-${room.id}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`已导出「${room.name}」数据备份`);
   } catch (err) {
     showToast(err.message);
   }
@@ -166,7 +315,13 @@ async function deleteRoom(room) {
   try {
     const res = await adminApi(`/api/admin/rooms/${encodeURIComponent(room.id)}`, { method: 'DELETE' });
     rooms.value = res.rooms;
+    if (secretReveal.value?.roomId === room.id) {
+      secretReveal.value = null;
+    }
     showToast(`已删除房间「${room.name}」`);
+    if (!isSuperAdmin.value && !rooms.value.length) {
+      logoutAdmin(false, 'create');
+    }
   } catch (err) {
     showToast(err.message);
   }
@@ -217,6 +372,16 @@ async function refresh() {
   }
 }
 
+function switchGateMode(mode) {
+  gateMode.value = mode;
+  loginError.value = '';
+  createError.value = '';
+  router.replace({ path: '/admin', query: mode === 'create' ? { mode: 'create' } : {} });
+  if (mode === 'login' && !isTouchOrMobile()) {
+    nextTick(() => setTimeout(() => keyInputEl.value?.focus(), 30));
+  }
+}
+
 onMounted(async () => {
   if (token.value) {
     try {
@@ -230,14 +395,14 @@ onMounted(async () => {
       } catch {}
     }
   }
-  if (!isTouchOrMobile()) {
+  if (!isTouchOrMobile() && gateMode.value === 'login') {
     nextTick(() => setTimeout(() => keyInputEl.value?.focus(), 30));
   }
 });
 </script>
 
 <template>
-  <!-- 管理员密钥登录页 -->
+  <!-- 密钥登录 / 自助建房入口页 -->
   <div v-if="!authenticated" id="admin-gate" class="auth-gate">
     <div class="auth-vline" aria-hidden="true"></div>
     <div class="auth-edge-bar" aria-hidden="true"></div>
@@ -245,7 +410,7 @@ onMounted(async () => {
     <header class="auth-topbar">
       <div class="rhine-lockup">
         <div class="rl-l1">BLACKBOARD</div>
-        <div class="rl-l2">ROOT CONTROL MATRIX</div>
+        <div class="rl-l2">ISOLATED ROOM CONTROL</div>
         <div class="rl-l3"><span class="rl-light">ADMIN</span><span class="rl-bold">OS</span></div>
       </div>
       <div class="auth-clock-block">
@@ -256,7 +421,7 @@ onMounted(async () => {
           <span class="js-clock-hm">{{ hm }}</span><sup class="js-clock-sec">{{ sec }}</sup>
         </div>
         <div class="clock-date js-clock-date">{{ dateStr }}</div>
-        <div class="clock-node">■ PRIVILEGED / ADMIN-NODE</div>
+        <div class="clock-node">■ PRIVILEGED / ROOM-ADMIN</div>
       </div>
     </header>
 
@@ -267,7 +432,7 @@ onMounted(async () => {
         <i class="tick tick-bl" aria-hidden="true"></i>
         <i class="tick tick-br" aria-hidden="true"></i>
         <div class="auth-card">
-          <div class="auth-watermark" aria-hidden="true">ROOT</div>
+          <div class="auth-watermark" aria-hidden="true">{{ gateMode === 'create' ? 'NEW' : 'KEY' }}</div>
           <div class="auth-card-head">
             <div class="auth-tags-l">
               <i class="sq"></i>
@@ -275,34 +440,59 @@ onMounted(async () => {
               <span class="slot-bar"></span>
             </div>
             <div class="auth-tags-r">
-              <span class="outline-tag">RESTRICTED ACCESS</span>
-              <span class="solid-tag">LEVEL-S</span>
+              <span class="outline-tag">ROOM ISOLATION</span>
+              <span class="solid-tag">{{ gateMode === 'create' ? 'PROVISION' : 'ACCESS' }}</span>
             </div>
           </div>
 
           <div class="auth-title-row">
-            <span class="auth-title-bar"><h1>管理员控制台</h1></span>
-            <span class="auth-state-box">ADMIN AUTH</span>
+            <span class="auth-title-bar"><h1>{{ gateMode === 'create' ? '创建私有房间' : '房间管理控制台' }}</h1></span>
+            <span class="auth-state-box">{{ gateMode === 'create' ? 'SELF-SERVICE' : 'ADMIN AUTH' }}</span>
           </div>
 
-          <form id="admin-login-form" class="auth-form" @submit.prevent="handleLogin">
+          <div class="admin-mode-tabs" role="tablist" aria-label="管理员操作模式">
+            <button
+              id="admin-tab-login"
+              type="button"
+              role="tab"
+              :aria-selected="gateMode === 'login'"
+              class="admin-mode-tab"
+              :class="{ active: gateMode === 'login' }"
+              @click="switchGateMode('login')"
+            >
+              密钥登录 // KEY LOGIN
+            </button>
+            <button
+              id="admin-tab-create"
+              type="button"
+              role="tab"
+              :aria-selected="gateMode === 'create'"
+              class="admin-mode-tab"
+              :class="{ active: gateMode === 'create' }"
+              @click="switchGateMode('create')"
+            >
+              创建私有房间 // NEW ROOM
+            </button>
+          </div>
+
+          <form v-if="gateMode === 'login'" id="admin-login-form" class="auth-form" @submit.prevent="handleLogin">
             <div class="field">
-              <label for="admin-key-input"><i class="sq-sm"></i>管理员密钥 // ADMIN KEY</label>
+              <label for="admin-key-input"><i class="sq-sm"></i>管理密钥 // ROOM KEY OR ROOT KEY</label>
               <input
                 id="admin-key-input"
                 ref="keyInputEl"
                 v-model="keyInput"
                 type="password"
                 required
-                placeholder="输入服务器 data/admin-key.txt 中的管理员密钥"
+                placeholder="输入房间管理密钥（rmk_...）或站长超管密钥"
                 autocomplete="current-password"
               />
             </div>
             <div v-if="loginError" id="admin-login-error" class="form-error">{{ loginError }}</div>
             <div class="auth-submit-slab">
               <div class="auth-submit-meta">
-                <span>■ ROOT AUTHORIZATION</span>
-                <span>CLEARANCE-S</span>
+                <span>■ ISOLATED AUTHORIZATION</span>
+                <span>CLEARANCE-R/S</span>
               </div>
               <button type="submit" class="btn-rhine-submit">
                 <span class="submit-label">验证进入</span>
@@ -314,7 +504,47 @@ onMounted(async () => {
               </button>
             </div>
           </form>
-          <p class="auth-foot">管理员可创建房间、设置或重置房间口令，并管理房间成员（删除/改职能/重置密码）</p>
+
+          <form v-else id="public-create-room-form" class="auth-form" @submit.prevent="handlePublicCreateRoom">
+            <div class="field">
+              <label for="public-room-name-input"><i class="sq-sm"></i>房间名称 // ROOM NAME</label>
+              <input
+                id="public-room-name-input"
+                v-model="newRoomName"
+                type="text"
+                required
+                maxlength="40"
+                placeholder="例如：独立游戏周末组（可与其他房间重名，完全隐藏隔离）"
+              />
+            </div>
+            <div class="field">
+              <label for="public-room-passcode-input">成员加入口令 // PASSCODE（留空自动生成）</label>
+              <input
+                id="public-room-passcode-input"
+                v-model="newRoomPasscode"
+                type="text"
+                maxlength="64"
+                placeholder="留空自动随机生成 12 位口令"
+              />
+            </div>
+            <div v-if="createError" id="admin-create-error" class="form-error">{{ createError }}</div>
+            <div class="auth-submit-slab">
+              <div class="auth-submit-meta">
+                <span>■ PRIVATE PROVISION</span>
+                <span>ZERO LISTING</span>
+              </div>
+              <button type="submit" class="btn-rhine-submit" :disabled="creating">
+                <span class="submit-label">{{ creating ? '创建中...' : '立即创建并获取密钥' }}</span>
+                <svg class="i-arrow-svg" viewBox="0 0 16 12" aria-hidden="true">
+                  <rect y="5" width="14" height="2" />
+                  <rect x="9" y="1" width="7" height="2" transform="rotate(45 9 2)" />
+                  <rect x="9" y="9" width="7" height="2" transform="rotate(-45 9 10)" />
+                </svg>
+              </button>
+            </div>
+          </form>
+
+          <p class="auth-foot">每个房间默认隐藏且彼此完全隔离，仅凭房间码/链接加入，仅凭对应管理密钥（<code>rmk_...</code>）管理该房间</p>
         </div>
       </div>
     </div>
@@ -322,7 +552,7 @@ onMounted(async () => {
     <footer class="auth-footer">
       <div class="auth-footer-l">
         <span class="footer-bar"></span>
-        <span>ADMINISTRATION · ROOM MATRIX</span>
+        <span>ADMINISTRATION · ISOLATED ROOMS</span>
       </div>
       <div class="auth-footer-r">
         <RouterLink to="/home" class="footer-action" style="text-decoration:none;">■ HOME</RouterLink>
@@ -338,33 +568,90 @@ onMounted(async () => {
     </footer>
   </div>
 
-  <!-- 管理员主控制台 -->
+  <!-- 管理主控制台 -->
   <div v-else id="admin-app" class="admin-shell">
     <header class="topbar">
       <div class="topbar-group topbar-left">
         <div class="brand">
           <span class="brand-box" aria-hidden="true"><span class="brand-box-pip"></span></span>
           <div class="brand-stack">
-            <span class="brand-name">管理员面板</span>
-            <span class="brand-code">ADMIN // ROOM MATRIX</span>
+            <span class="brand-name">{{ isSuperAdmin ? '站长总控面板' : '房间管理面板' }}</span>
+            <span class="brand-code">{{ isSuperAdmin ? 'SUPER ADMIN // 全站总控' : 'ROOM ADMIN // 单房隔离管理' }}</span>
           </div>
         </div>
       </div>
       <div class="topbar-group topbar-right">
         <button id="btn-admin-refresh" type="button" class="btn-secondary btn-sm" @click="refresh">刷新数据</button>
+        <button
+          v-if="!isSuperAdmin"
+          id="btn-admin-new-room"
+          type="button"
+          class="btn-secondary btn-sm"
+          @click="logoutAdmin(true, 'create')"
+        >
+          另建新房间
+        </button>
         <RouterLink to="/home" class="btn-secondary btn-sm" style="text-decoration:none;">项目首页</RouterLink>
         <RouterLink to="/demo" class="btn-secondary btn-sm" style="text-decoration:none;">演示沙盒</RouterLink>
         <RouterLink to="/" class="btn-secondary btn-sm" style="text-decoration:none;">成员登录页</RouterLink>
         <button type="button" class="btn-secondary btn-sm js-theme-toggle" @click="toggleTheme">
           THEME: <span class="js-theme-label">{{ themeLabel }}</span>
         </button>
-        <button id="btn-admin-logout" type="button" class="btn-secondary btn-sm" @click="logoutAdmin(true)">退出管理</button>
+        <button id="btn-admin-logout" type="button" class="btn-secondary btn-sm" @click="logoutAdmin(true, 'login')">退出管理</button>
       </div>
     </header>
 
     <main class="admin-main">
       <div class="admin-container">
-        <section class="admin-panel">
+        <!-- 一次性管理密钥凭证卡 -->
+        <section v-if="secretReveal" id="secret-reveal-card" class="secret-reveal-card" role="alert">
+          <div class="secret-reveal-head">
+            <div>
+              <div class="admin-kicker"><i class="sq-sm"></i>ONE-TIME CREDENTIALS // 仅展示一次</div>
+              <h3>{{ secretReveal.title }}</h3>
+            </div>
+            <div class="secret-reveal-actions">
+              <button type="button" class="btn-primary btn-sm" @click="copyAllCredentials">复制全部凭证</button>
+              <button type="button" class="btn-secondary btn-sm" @click="secretReveal = null">我已保存，关闭</button>
+            </div>
+          </div>
+          <p class="secret-reveal-warn">
+            注意：管理密钥仅存储哈希值，关闭本提示后将无法再次查看明文。丢失后需联系站长重置。
+          </p>
+          <div class="secret-reveal-grid">
+            <div class="secret-item">
+              <span class="secret-label">房间码 // ROOM ID</span>
+              <div class="secret-val-row">
+                <code>{{ secretReveal.roomId }}</code>
+                <button type="button" class="btn-secondary btn-sm" @click="handleCopy(secretReveal.roomId, '已复制房间码')">复制</button>
+              </div>
+            </div>
+            <div class="secret-item">
+              <span class="secret-label">成员加入口令 // PASSCODE</span>
+              <div class="secret-val-row">
+                <code>{{ secretReveal.passcode }}</code>
+                <button type="button" class="btn-secondary btn-sm" @click="handleCopy(secretReveal.passcode, '已复制房间口令')">复制</button>
+              </div>
+            </div>
+            <div class="secret-item is-full">
+              <span class="secret-label">成员直达链接 // INVITE URL</span>
+              <div class="secret-val-row">
+                <code>{{ secretReveal.inviteUrl }}</code>
+                <button type="button" class="btn-secondary btn-sm" @click="handleCopy(secretReveal.inviteUrl, '已复制邀请链接')">复制</button>
+              </div>
+            </div>
+            <div class="secret-item is-full is-secret">
+              <span class="secret-label">房间独立管理密钥 // ADMIN KEY（请勿发给普通成员）</span>
+              <div class="secret-val-row">
+                <code id="revealed-admin-key">{{ secretReveal.adminKey }}</code>
+                <button type="button" class="btn-secondary btn-sm" @click="handleCopy(secretReveal.adminKey, '已复制管理密钥')">复制</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 超管创建房间面板 -->
+        <section v-if="isSuperAdmin" class="admin-panel">
           <div class="admin-panel-head">
             <div>
               <div class="admin-kicker"><i class="sq-sm"></i>PROVISION // NEW ROOM</div>
@@ -378,7 +665,7 @@ onMounted(async () => {
             </div>
           </div>
 
-          <form id="create-room-form" class="create-room-grid" @submit.prevent="handleCreateRoom">
+          <form id="create-room-form" class="create-room-grid" @submit.prevent="handleCreateRoomAsSuper">
             <div class="field">
               <label for="room-name-input">房间名称 // ROOM NAME</label>
               <input id="room-name-input" v-model="newRoomName" type="text" required maxlength="40" placeholder="例如：核心开发组" />
@@ -395,11 +682,15 @@ onMounted(async () => {
 
         <section class="admin-rooms-section">
           <div class="admin-section-bar">
-            <h2><i class="sq-sm"></i>全部房间与成员 <span class="mono-sub">ROOMS &amp; OPERATORS</span></h2>
+            <h2>
+              <i class="sq-sm"></i>
+              {{ isSuperAdmin ? '全部房间与成员' : '当前房间与成员' }}
+              <span class="mono-sub">{{ isSuperAdmin ? 'ALL ROOMS & OPERATORS' : 'SCOPED ROOM & OPERATORS' }}</span>
+            </h2>
           </div>
           <div id="admin-rooms-list" class="admin-rooms-list">
             <div v-if="!rooms.length" class="admin-empty">
-              还没有创建任何房间。请在上方填写房间名称并创建第一个协作房间。
+              {{ isSuperAdmin ? '还没有创建任何房间。请在上方填写房间名称并创建第一个协作房间。' : '未找到对应房间，可能已被删除。' }}
             </div>
             <article v-for="room in rooms" :key="room.id" class="room-card" :data-room-card="room.id">
               <div class="room-card-head">
@@ -413,6 +704,12 @@ onMounted(async () => {
                 <div class="room-head-actions">
                   <button type="button" class="btn-secondary btn-sm" @click="handleCopy(roomInviteUrl(room.id), '已复制房间直达链接')">
                     复制直达链接
+                  </button>
+                  <button type="button" class="btn-secondary btn-sm" @click="exportRoom(room)">
+                    导出备份 (.json)
+                  </button>
+                  <button type="button" class="btn-secondary btn-sm" @click="rotateAdminKey(room)">
+                    重置管理密钥
                   </button>
                   <button type="button" class="btn-secondary btn-sm" @click="renameRoom(room)">重命名</button>
                   <button type="button" class="btn-danger-outline" @click="deleteRoom(room)">删除房间</button>

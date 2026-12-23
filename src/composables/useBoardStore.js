@@ -186,6 +186,22 @@ function createStoreInstance(demoMode) {
     return state.meta;
   }
 
+  async function lookupRoom(code) {
+    const clean = String(code || '').trim();
+    if (!clean) return null;
+    const data = await api(`/api/rooms/lookup?code=${encodeURIComponent(clean)}`);
+    return data.room || null;
+  }
+
+  async function checkMemberStatus(roomId, name) {
+    const cleanRoomId = String(roomId || '').trim();
+    if (!cleanRoomId) return { exists: false, has_password: false, role: null };
+    return api('/api/rooms/check-member', {
+      method: 'POST',
+      json: { room_id: cleanRoomId, name: String(name || '').trim() }
+    });
+  }
+
   async function loadState() {
     if (adapter) return adapter.loadState();
     const data = await api('/api/state');
@@ -537,6 +553,8 @@ function createStoreInstance(demoMode) {
     openActivityDrawer,
     init,
     fetchMeta,
+    lookupRoom,
+    checkMemberStatus,
     loadState,
     enterRoom,
     logout,

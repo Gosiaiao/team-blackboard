@@ -35,11 +35,15 @@ import {
 import {
   initDb,
   getRoomById,
-  listPublicRooms,
+  getPublicRoomInfo,
+  getAdminRoomById,
   listAdminRooms,
   createRoom,
+  rotateRoomAdminKey,
+  verifyRoomAdminKey,
   updateRoom,
   deleteRoom,
+  exportRoomData,
   adminUpdateMember,
   adminResetMemberPassword,
   adminDeleteMember,
@@ -78,6 +82,57 @@ initDb();
 
 // Active SSE clients: Map<clientId, { res, user: { id, room_id, role, name } }>
 const sseClients = new Map();
+
+// Lightweight in-memory sliding-window rate limiter
+const rateLimitBuckets = new Map();
+const MAX_ROOMS_PER_IP_HOUR = Math.max(1, Number(process.env.MAX_ROOMS_PER_IP_HOUR || 15));
+
+function getClientIp(req) {
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function checkRateLimit(bucket, req, maxCount, windowMs) {
+  const now = Date.now();
+  const key = `${bucket}:${getClientIp(req)}`;
+  let list = rateLimitBuckets.get(key);
+  if (!list) {
+    list = [];
+    rateLimitBuckets.set(key, list);
+  }
+  const cutoff = now - windowMs;
+  while (list.length && list[0] <= cutoff) {
+    list.shift();
+  }
+  if (list.length >= maxCount) {
+    return false;
+  }
+  list.push(now);
+  if (rateLimitBuckets.size > 4000) {
+    for (const [k, v] of rateLimitBuckets.entries()) {
+      if (!v.length || v[v.length - 1] <= cutoff) {
+        rateLimitBuckets.delete(k);
+      }
+    }
+  }
+  return true;
+}
+
+function canManageRoom(session, roomId) {
+  return Boolean(session && (session.scope === 'super' || session.room_id === roomId));
+}
+
+function getScopedAdminRooms(session) {
+  const online = getOnlineMembers();
+  if (session.scope === 'super') {
+    return listAdminRooms(online);
+  }
+  const single = getAdminRoomById(session.room_id, online);
+  return single ? [single] : [];
+}
 
 function getOnlineMembers(roomId = null) {
   const map = {};
@@ -436,35 +491,96 @@ async function handleAdminApi(req, res, pathname) {
   const method = req.method;
 
   if (method === 'POST' && pathname === '/api/admin/login') {
-    const body = await readJsonBody(req);
-    if (!verifyAdminKey(body.admin_key)) {
-      return sendJson(res, 401, { error: '管理员密钥不正确' });
+    if (!checkRateLimit('admin_login', req, 30, 10 * 60_000)) {
+      return sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
     }
-    return sendJson(res, 200, { token: createAdminToken() });
+    const body = await readJsonBody(req);
+    if (verifyAdminKey(body.admin_key)) {
+      return sendJson(res, 200, {
+        token: createAdminToken({ scope: 'super' }),
+        scope: 'super',
+        room_id: null
+      });
+    }
+    const matchedRoom = verifyRoomAdminKey(body.admin_key);
+    if (matchedRoom) {
+      return sendJson(res, 200, {
+        token: createAdminToken({ scope: 'room', room_id: matchedRoom.id }),
+        scope: 'room',
+        room_id: matchedRoom.id
+      });
+    }
+    return sendJson(res, 401, { error: '管理密钥不正确' });
   }
 
   const adminToken = req.headers['x-admin-token'];
-  if (!verifyAdminToken(adminToken)) {
-    return sendJson(res, 401, { error: '需要管理员权限，请先输入管理员密钥登录' });
+  const adminSession = verifyAdminToken(adminToken);
+  if (!adminSession) {
+    return sendJson(res, 401, { error: '需要管理员权限，请先输入管理密钥登录' });
   }
 
   if (method === 'GET' && pathname === '/api/admin/overview') {
     return sendJson(res, 200, {
+      scope: adminSession.scope,
+      room_id: adminSession.room_id,
       roles: ROLES,
-      rooms: listAdminRooms(getOnlineMembers())
+      rooms: getScopedAdminRooms(adminSession)
     });
   }
 
   if (method === 'POST' && pathname === '/api/admin/rooms') {
+    if (adminSession.scope !== 'super') {
+      return sendJson(res, 403, { error: '单房管理模式仅可管理当前房间，请退出后使用「创建新房间」' });
+    }
     const body = await readJsonBody(req);
     const created = createRoom({ name: body.name, passcode: body.passcode });
     if (created.error) return sendJson(res, 400, { error: created.error });
-    return sendJson(res, 201, { room: created.room, rooms: listAdminRooms(getOnlineMembers()) });
+    return sendJson(res, 201, {
+      room: getAdminRoomById(created.room.id, getOnlineMembers()),
+      admin_key: created.admin_key,
+      rooms: getScopedAdminRooms(adminSession)
+    });
+  }
+
+  const roomRotateMatch = pathname.match(/^\/api\/admin\/rooms\/([a-zA-Z0-9_-]+)\/rotate-admin-key$/);
+  if (roomRotateMatch && method === 'POST') {
+    const roomId = roomRotateMatch[1];
+    if (!canManageRoom(adminSession, roomId)) {
+      return sendJson(res, 403, { error: '无权操作其他房间' });
+    }
+    const rotated = rotateRoomAdminKey(roomId);
+    if (!rotated) return sendJson(res, 404, { error: '未找到该房间' });
+    return sendJson(res, 200, {
+      room: getAdminRoomById(roomId, getOnlineMembers()),
+      admin_key: rotated.admin_key,
+      rooms: getScopedAdminRooms(adminSession)
+    });
+  }
+
+  const roomExportMatch = pathname.match(/^\/api\/admin\/rooms\/([a-zA-Z0-9_-]+)\/export$/);
+  if (roomExportMatch && method === 'GET') {
+    const roomId = roomExportMatch[1];
+    if (!canManageRoom(adminSession, roomId)) {
+      return sendJson(res, 403, { error: '无权导出其他房间的数据' });
+    }
+    const exported = exportRoomData(roomId);
+    if (!exported) return sendJson(res, 404, { error: '未找到该房间' });
+    const payload = JSON.stringify(exported, null, 2);
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="blackboard-${roomId}.json"`,
+      'Cache-Control': 'no-store'
+    });
+    res.end(payload);
+    return;
   }
 
   const roomMatch = pathname.match(/^\/api\/admin\/rooms\/([a-zA-Z0-9_-]+)$/);
   if (roomMatch) {
     const roomId = roomMatch[1];
+    if (!canManageRoom(adminSession, roomId)) {
+      return sendJson(res, 403, { error: '无权操作其他房间' });
+    }
     if (method === 'PATCH') {
       const body = await readJsonBody(req);
       const updated = updateRoom(roomId, {
@@ -478,13 +594,19 @@ async function handleAdminApi(req, res, pathname) {
         type: 'room_updated',
         room: { id: updated.room.id, name: updated.room.name }
       });
-      return sendJson(res, 200, { room: updated.room, rooms: listAdminRooms(getOnlineMembers()) });
+      return sendJson(res, 200, {
+        room: getAdminRoomById(roomId, getOnlineMembers()),
+        rooms: getScopedAdminRooms(adminSession)
+      });
     }
     if (method === 'DELETE') {
       const deleted = deleteRoom(roomId);
       if (!deleted) return sendJson(res, 404, { error: '未找到该房间' });
       disconnectRoomClients(roomId);
-      return sendJson(res, 200, { deletedId: roomId, rooms: listAdminRooms(getOnlineMembers()) });
+      return sendJson(res, 200, {
+        deletedId: roomId,
+        rooms: getScopedAdminRooms(adminSession)
+      });
     }
   }
 
@@ -492,11 +614,16 @@ async function handleAdminApi(req, res, pathname) {
   if (memberMatch) {
     const memberId = memberMatch[1];
     const subAction = memberMatch[2];
+    const existingMember = getMemberById(memberId);
+    if (!existingMember) return sendJson(res, 404, { error: '未找到该成员' });
+    if (!canManageRoom(adminSession, existingMember.room_id)) {
+      return sendJson(res, 403, { error: '无权操作其他房间的成员' });
+    }
 
     if (subAction === 'reset-password' && method === 'POST') {
       const result = adminResetMemberPassword(memberId);
       if (!result) return sendJson(res, 404, { error: '未找到该成员' });
-      return sendJson(res, 200, { member: result.member, rooms: listAdminRooms(getOnlineMembers()) });
+      return sendJson(res, 200, { member: result.member, rooms: getScopedAdminRooms(adminSession) });
     }
 
     if (!subAction && method === 'PATCH') {
@@ -512,7 +639,7 @@ async function handleAdminApi(req, res, pathname) {
         members: listMembers(result.room_id),
         cards: listCards(result.room_id)
       });
-      return sendJson(res, 200, { member: result.member, rooms: listAdminRooms(getOnlineMembers()) });
+      return sendJson(res, 200, { member: result.member, rooms: getScopedAdminRooms(adminSession) });
     }
 
     if (!subAction && method === 'DELETE') {
@@ -524,7 +651,7 @@ async function handleAdminApi(req, res, pathname) {
         members: listMembers(result.room_id),
         cards: listCards(result.room_id)
       });
-      return sendJson(res, 200, { deletedId: memberId, rooms: listAdminRooms(getOnlineMembers()) });
+      return sendJson(res, 200, { deletedId: memberId, rooms: getScopedAdminRooms(adminSession) });
     }
   }
 
@@ -539,16 +666,71 @@ async function handleApi(req, res, urlObj) {
     return handleAdminApi(req, res, pathname);
   }
 
-  // Public metadata (rooms list without passcodes)
+  // Public metadata (rooms are hidden by default to avoid enumeration)
   if (method === 'GET' && pathname === '/api/meta') {
-    const rooms = listPublicRooms();
     return sendJson(res, 200, {
       projectName: '需求黑板',
       roles: ROLES,
       statuses: STATUSES,
       memberStates: MEMBER_STATES,
       priorities: PRIORITIES,
-      rooms
+      roomsHidden: true,
+      allowPublicRoomCreate: true
+    });
+  }
+
+  // Exact room lookup by room code (does not list other rooms or members)
+  if (method === 'GET' && pathname === '/api/rooms/lookup') {
+    if (!checkRateLimit('room_lookup', req, 60, 60_000)) {
+      return sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+    }
+    const code = String(urlObj.searchParams.get('code') || '').trim();
+    const room = getPublicRoomInfo(code);
+    if (!room) {
+      return sendJson(res, 404, { error: '未找到该房间，请核对房间码或邀请链接' });
+    }
+    return sendJson(res, 200, { room });
+  }
+
+  // Exact member status check for unified login form (does not reveal other members)
+  if (method === 'POST' && pathname === '/api/rooms/check-member') {
+    if (!checkRateLimit('room_check_member', req, 60, 60_000)) {
+      return sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
+    }
+    const body = await readJsonBody(req);
+    const room = getRoomById(String(body.room_id || '').trim());
+    if (!room) {
+      return sendJson(res, 404, { error: '未找到该房间' });
+    }
+    const rawName = String(body.name || '').trim().slice(0, 20);
+    if (!rawName) {
+      return sendJson(res, 200, { exists: false, has_password: false, role: null });
+    }
+    const auth = getMemberAuthByName(room.id, rawName);
+    return sendJson(res, 200, {
+      exists: Boolean(auth),
+      has_password: Boolean(auth && auth.password_hash),
+      role: auth ? auth.role : null
+    });
+  }
+
+  // Public self-service room creation: returns isolated single-room admin session + one-time admin_key
+  if (method === 'POST' && pathname === '/api/rooms/create') {
+    if (!checkRateLimit('room_create', req, MAX_ROOMS_PER_IP_HOUR, 60 * 60_000)) {
+      return sendJson(res, 429, { error: '当前 IP 创建房间过于频繁，请稍后再试' });
+    }
+    const body = await readJsonBody(req);
+    const created = createRoom({ name: body.name, passcode: body.passcode });
+    if (created.error) return sendJson(res, 400, { error: created.error });
+    const roomPayload = getAdminRoomById(created.room.id, getOnlineMembers());
+    const token = createAdminToken({ scope: 'room', room_id: created.room.id });
+    return sendJson(res, 201, {
+      scope: 'room',
+      room_id: created.room.id,
+      token,
+      admin_key: created.admin_key,
+      room: roomPayload,
+      rooms: roomPayload ? [roomPayload] : []
     });
   }
 
@@ -557,7 +739,7 @@ async function handleApi(req, res, urlObj) {
     const body = await readJsonBody(req);
     const room = getRoomById(body.room_id);
     if (!room) {
-      return sendJson(res, 400, { error: '请选择有效的房间（如尚未创建房间，请管理员先在管理面板创建）' });
+      return sendJson(res, 400, { error: '未找到该房间，请核对房间码或先创建新房间' });
     }
     if (!isValidRole(body.role)) {
       return sendJson(res, 400, { error: '请选择有效的职能（策划/程序/美术/文案）' });

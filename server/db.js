@@ -9,6 +9,12 @@ import {
   ROLE_MAP,
   generateRoomPasscode
 } from './config.js';
+import {
+  hashPassword,
+  verifyPassword,
+  generateRoomAdminKey,
+  parseRoomAdminKeyRoomId
+} from './auth.js';
 
 let db;
 
@@ -35,6 +41,7 @@ export function initDb() {
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       passcode TEXT NOT NULL,
+      admin_key_hash TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -150,6 +157,11 @@ export function initDb() {
 }
 
 function migrateSchemaIfNeeded() {
+  const roomCols = getColumns('rooms');
+  if (roomCols.length && !roomCols.includes('admin_key_hash')) {
+    db.exec(`ALTER TABLE rooms ADD COLUMN admin_key_hash TEXT NOT NULL DEFAULT ''`);
+  }
+
   const memberCols = getColumns('members');
   if (memberCols.length && !memberCols.includes('password_hash')) {
     db.exec(`ALTER TABLE members ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''`);
@@ -222,72 +234,124 @@ export function listPublicRooms() {
   });
 }
 
-export function listAdminRooms(onlineMembersById = {}) {
-  const rooms = db.prepare(`SELECT id, name, passcode, created_at, updated_at FROM rooms ORDER BY created_at DESC`).all();
+export function getPublicRoomInfo(roomId) {
+  const cleanId = String(roomId || '').trim();
+  if (!cleanId) return null;
+  const room = db.prepare(`SELECT id, name FROM rooms WHERE id = ?`).get(cleanId);
+  if (!room) return null;
+  const countRow = db.prepare(`SELECT COUNT(*) AS cnt FROM members WHERE room_id = ?`).get(room.id);
+  return {
+    id: room.id,
+    name: room.name,
+    member_count: Number(countRow?.cnt || 0)
+  };
+}
+
+function buildAdminRoomPayload(room, onlineMembersById = {}) {
   const roleOrder = Object.fromEntries(ROLES.map((r, i) => [r.id, i]));
-  const memberStmt = db.prepare(`
-    SELECT id, room_id, role, name, password_hash, state, today_focus, created_at, updated_at
-    FROM members
-    WHERE room_id = ?
-    ORDER BY created_at ASC, id ASC
-  `);
-  const statsStmt = db.prepare(`
+  const stats = db.prepare(`
     SELECT
       (SELECT COUNT(*) FROM cards WHERE room_id = ?) AS card_count,
       (SELECT COUNT(*) FROM cards WHERE room_id = ? AND status != 'done') AS active_card_count,
       (SELECT COUNT(*) FROM chat_messages WHERE room_id = ?) AS chat_count
-  `);
+  `).get(room.id, room.id, room.id);
 
-  return rooms.map((room) => {
-    const stats = statsStmt.get(room.id, room.id, room.id);
-    const members = memberStmt
-      .all(room.id)
-      .sort((a, b) => (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9))
-      .map((m) => ({
-        id: m.id,
-        room_id: m.room_id,
-        role: m.role,
-        role_label: ROLE_MAP[m.role]?.label || m.role,
-        name: m.name,
-        state: m.state,
-        today_focus: m.today_focus,
-        has_password: Boolean(m.password_hash),
-        online: Boolean(onlineMembersById[m.id]),
-        created_at: m.created_at
-      }));
+  const members = db.prepare(`
+    SELECT id, room_id, role, name, password_hash, state, today_focus, created_at, updated_at
+    FROM members
+    WHERE room_id = ?
+    ORDER BY created_at ASC, id ASC
+  `)
+    .all(room.id)
+    .sort((a, b) => (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9))
+    .map((m) => ({
+      id: m.id,
+      room_id: m.room_id,
+      role: m.role,
+      role_label: ROLE_MAP[m.role]?.label || m.role,
+      name: m.name,
+      state: m.state,
+      today_focus: m.today_focus,
+      has_password: Boolean(m.password_hash),
+      online: Boolean(onlineMembersById[m.id]),
+      created_at: m.created_at
+    }));
 
-    return {
-      id: room.id,
-      name: room.name,
-      passcode: room.passcode,
-      created_at: room.created_at,
-      updated_at: room.updated_at,
-      card_count: Number(stats.card_count || 0),
-      active_card_count: Number(stats.active_card_count || 0),
-      chat_count: Number(stats.chat_count || 0),
-      members
-    };
-  });
+  return {
+    id: room.id,
+    name: room.name,
+    passcode: room.passcode,
+    has_admin_key: Boolean(room.admin_key_hash),
+    created_at: room.created_at,
+    updated_at: room.updated_at,
+    card_count: Number(stats.card_count || 0),
+    active_card_count: Number(stats.active_card_count || 0),
+    chat_count: Number(stats.chat_count || 0),
+    members
+  };
+}
+
+export function getAdminRoomById(roomId, onlineMembersById = {}) {
+  const cleanId = String(roomId || '').trim();
+  if (!cleanId) return null;
+  const room = db.prepare(`SELECT id, name, passcode, admin_key_hash, created_at, updated_at FROM rooms WHERE id = ?`).get(cleanId);
+  if (!room) return null;
+  return buildAdminRoomPayload(room, onlineMembersById);
+}
+
+export function listAdminRooms(onlineMembersById = {}) {
+  const rooms = db.prepare(`SELECT id, name, passcode, admin_key_hash, created_at, updated_at FROM rooms ORDER BY created_at DESC`).all();
+  return rooms.map((room) => buildAdminRoomPayload(room, onlineMembersById));
 }
 
 export function createRoom({ name, passcode }) {
   const cleanName = String(name || '').trim().slice(0, 40);
   if (!cleanName) return { error: '请填写房间名称' };
 
-  const dup = db.prepare(`SELECT id FROM rooms WHERE LOWER(name) = LOWER(?)`).get(cleanName);
-  if (dup) return { error: `已存在同名房间「${cleanName}」` };
-
   const cleanPass = String(passcode || '').trim().slice(0, 64) || generateRoomPasscode();
   if (cleanPass.length < 4) return { error: '房间口令至少 4 位（或留空自动随机生成）' };
 
   const now = Date.now();
-  const id = `r_${crypto.randomBytes(3).toString('hex')}`;
-  db.prepare(`
-    INSERT INTO rooms (id, name, passcode, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(id, cleanName, cleanPass, now, now);
+  const id = `r_${crypto.randomBytes(5).toString('hex')}`;
+  const adminKey = generateRoomAdminKey(id);
+  const adminKeyHash = hashPassword(adminKey);
 
-  return { room: getRoomById(id) };
+  db.prepare(`
+    INSERT INTO rooms (id, name, passcode, admin_key_hash, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, cleanName, cleanPass, adminKeyHash, now, now);
+
+  return { room: getRoomById(id), admin_key: adminKey };
+}
+
+export function rotateRoomAdminKey(roomId) {
+  const existing = getRoomById(roomId);
+  if (!existing) return null;
+  const adminKey = generateRoomAdminKey(roomId);
+  const adminKeyHash = hashPassword(adminKey);
+  const now = Date.now();
+  db.prepare(`UPDATE rooms SET admin_key_hash = ?, updated_at = ? WHERE id = ?`).run(adminKeyHash, now, roomId);
+  return { room: getRoomById(roomId), admin_key: adminKey };
+}
+
+export function verifyRoomAdminKey(rawKey) {
+  const cleaned = String(rawKey || '').trim();
+  const roomId = parseRoomAdminKeyRoomId(cleaned);
+  if (!roomId) return null;
+  const row = db.prepare(`
+    SELECT id, name, passcode, admin_key_hash, created_at, updated_at
+    FROM rooms
+    WHERE id = ?
+  `).get(roomId);
+  if (!row || !row.admin_key_hash) return null;
+  if (!verifyPassword(cleaned, row.admin_key_hash)) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    passcode: row.passcode,
+    created_at: row.created_at,
+    updated_at: row.updated_at
+  };
 }
 
 export function updateRoom(roomId, { name, passcode, regenerate_passcode }) {
@@ -296,10 +360,6 @@ export function updateRoom(roomId, { name, passcode, regenerate_passcode }) {
 
   const nextName = name !== undefined ? String(name).trim().slice(0, 40) : existing.name;
   if (!nextName) return { error: '房间名称不能为空' };
-  if (nextName.toLowerCase() !== existing.name.toLowerCase()) {
-    const dup = db.prepare(`SELECT id FROM rooms WHERE LOWER(name) = LOWER(?) AND id != ?`).get(nextName, roomId);
-    if (dup) return { error: `已存在同名房间「${nextName}」` };
-  }
 
   let nextPass = existing.passcode;
   if (regenerate_passcode) {
@@ -1352,6 +1412,84 @@ export function getChatUnreadSummary(roomId, memberId) {
   }
 
   return { byChannel, total };
+}
+
+export function exportRoomData(roomId) {
+  const room = db.prepare(`
+    SELECT id, name, created_at, updated_at
+    FROM rooms
+    WHERE id = ?
+  `).get(String(roomId || ''));
+  if (!room) return null;
+
+  const members = db.prepare(`
+    SELECT id, room_id, role, name, state, today_focus, created_at, updated_at
+    FROM members
+    WHERE room_id = ?
+    ORDER BY created_at ASC, id ASC
+  `).all(room.id);
+
+  const cardsRaw = db.prepare(`
+    SELECT id, room_id, title, description, status, priority, creator_id, creator_role,
+           assignee_id, assignee_role, is_blocked, blocker_note, position, created_at, updated_at
+    FROM cards
+    WHERE room_id = ?
+    ORDER BY id ASC
+  `).all(room.id);
+
+  const commentsStmt = db.prepare(`
+    SELECT id, card_id, author_id, author_role, author_name, kind, content, mentions, image_url, created_at
+    FROM comments
+    WHERE card_id = ?
+    ORDER BY id ASC
+  `);
+  const attachmentsStmt = db.prepare(`
+    SELECT id, card_id, uploader_id, uploader_role, uploader_name, filename, stored_name, mime_type, size, created_at
+    FROM attachments
+    WHERE card_id = ?
+    ORDER BY id ASC
+  `);
+
+  const cards = cardsRaw.map((c) => ({
+    ...c,
+    is_blocked: Boolean(c.is_blocked),
+    comments: commentsStmt.all(c.id).map((cm) => ({
+      ...cm,
+      mentions: safeParseJsonArray(cm.mentions)
+    })),
+    attachments: attachmentsStmt.all(c.id).map((a) => ({
+      ...a,
+      url: `/uploads/${a.stored_name}`
+    }))
+  }));
+
+  const activities = db.prepare(`
+    SELECT id, room_id, actor_id, actor_role, actor_name, action, card_id, card_title,
+           target_member_ids, summary, created_at
+    FROM activities
+    WHERE room_id = ?
+    ORDER BY id ASC
+  `).all(room.id).map((a) => ({
+    ...a,
+    target_member_ids: safeParseJsonArray(a.target_member_ids)
+  }));
+
+  const chatMessages = db.prepare(`
+    SELECT id, room_id, channel, sender_id, sender_role, sender_name, content, image_url, created_at
+    FROM chat_messages
+    WHERE room_id = ?
+    ORDER BY id ASC
+  `).all(room.id);
+
+  return {
+    exported_at: new Date().toISOString(),
+    version: 1,
+    room,
+    members,
+    cards,
+    activities,
+    chat_messages: chatMessages
+  };
 }
 
 function safeParseJsonArray(str) {
