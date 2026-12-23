@@ -14,6 +14,7 @@ import {
   INLINE_VIDEO_EXTS,
   INLINE_AUDIO_EXTS,
   ADMIN_KEY,
+  CORS_ALLOWED_ORIGINS,
   ROLES,
   STATUSES,
   MEMBER_STATES,
@@ -666,6 +667,17 @@ async function handleApi(req, res, urlObj) {
     return handleAdminApi(req, res, pathname);
   }
 
+  // Health / discovery ping for BYO Server connector
+  if (method === 'GET' && pathname === '/api/ping') {
+    return sendJson(res, 200, {
+      ok: true,
+      service: 'team-blackboard',
+      version: '2.0',
+      roomsHidden: true,
+      allowPublicRoomCreate: true
+    });
+  }
+
   // Public metadata (rooms are hidden by default to avoid enumeration)
   if (method === 'GET' && pathname === '/api/meta') {
     return sendJson(res, 200, {
@@ -1296,8 +1308,37 @@ async function handleApi(req, res, urlObj) {
   return sendJson(res, 404, { error: '接口不存在' });
 }
 
+const CORS_ORIGIN_LIST = CORS_ALLOWED_ORIGINS === '*' || CORS_ALLOWED_ORIGINS === 'off'
+  ? []
+  : CORS_ALLOWED_ORIGINS.split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
+
+function applyCorsHeaders(req, res) {
+  if (!CORS_ALLOWED_ORIGINS || CORS_ALLOWED_ORIGINS === 'off') return;
+  const origin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
+  let allowOrigin = '';
+  if (CORS_ALLOWED_ORIGINS === '*') {
+    allowOrigin = origin || '*';
+  } else if (origin && CORS_ORIGIN_LIST.includes(origin)) {
+    allowOrigin = origin;
+  }
+  if (!allowOrigin) return;
+  res.setHeader('Access-Control-Allow-Origin', allowOrigin);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Board-Token, X-Admin-Token, X-Filename, X-Card-Id, Range');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges, Content-Disposition');
+  res.setHeader('Access-Control-Max-Age', '86400');
+  res.setHeader('Vary', 'Origin');
+}
+
 const server = http.createServer(async (req, res) => {
   try {
+    applyCorsHeaders(req, res);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = urlObj.pathname;
 

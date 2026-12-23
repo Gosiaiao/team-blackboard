@@ -7,6 +7,13 @@ import {
   getRoleInfo
 } from '../utils/format.js';
 import { showToast } from './useToast.js';
+import {
+  useDataSource,
+  getApiBaseUrl,
+  resolveAssetUrl,
+  onDataSourceChanged
+} from './useDataSource.js';
+import { createSupabaseAdapter } from './useSupabaseAdapter.js';
 
 const stores = {
   live: null,
@@ -44,10 +51,33 @@ function safeRemoveStorage(key) {
   } catch {}
 }
 
+function normalizeCardAssets(card) {
+  if (!card) return card;
+  const attachments = Array.isArray(card.attachments)
+    ? card.attachments.map((a) => ({ ...a, url: resolveAssetUrl(a.url) }))
+    : card.attachments;
+  const comments = Array.isArray(card.comments)
+    ? card.comments.map((cm) => ({ ...cm, image_url: cm.image_url ? resolveAssetUrl(cm.image_url) : cm.image_url }))
+    : card.comments;
+  return { ...card, ...(attachments ? { attachments } : {}), ...(comments ? { comments } : {}) };
+}
+
+function normalizeChatMessage(msg) {
+  if (!msg) return msg;
+  return msg.image_url ? { ...msg, image_url: resolveAssetUrl(msg.image_url) } : msg;
+}
+
 function createStoreInstance(demoMode) {
   let sse = null;
   let sseWasDisconnected = false;
+  let sbUnsubscribe = null;
   let onOpenChatNavigate = null;
+  const { source } = useDataSource();
+
+  function getSupabase() {
+    if (demoMode || source.mode !== 'supabase') return null;
+    return createSupabaseAdapter(source);
+  }
 
   const state = reactive({
     demoMode,
@@ -116,6 +146,12 @@ function createStoreInstance(demoMode) {
       sse.close();
       sse = null;
     }
+    if (sbUnsubscribe) {
+      try {
+        sbUnsubscribe();
+      } catch {}
+      sbUnsubscribe = null;
+    }
   }
 
   function getRole(roleId) {
@@ -166,7 +202,8 @@ function createStoreInstance(demoMode) {
       fetchOpts.body = JSON.stringify(fetchOpts.json);
       delete fetchOpts.json;
     }
-    const res = await fetch(url, fetchOpts);
+    const fullUrl = url.startsWith('/api/') ? `${getApiBaseUrl()}${url}` : url;
+    const res = await fetch(fullUrl, fetchOpts);
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && url !== '/api/auth/enter') {
       logout(false);
@@ -180,6 +217,26 @@ function createStoreInstance(demoMode) {
 
   async function fetchMeta() {
     if (adapter) return adapter.fetchMeta();
+    if (getSupabase()) {
+      state.meta = {
+        projectName: '需求黑板',
+        roles: [
+          { id: 'planner', label: '策划' },
+          { id: 'coder', label: '程序' },
+          { id: 'artist', label: '美术' },
+          { id: 'writer', label: '文案' }
+        ],
+        memberStates: [
+          { id: 'working', label: '正常推进' },
+          { id: 'waiting', label: '等待对接' },
+          { id: 'blocked', label: '卡住了求支援' },
+          { id: 'away', label: '暂离 / 休息' }
+        ],
+        roomsHidden: true,
+        allowPublicRoomCreate: true
+      };
+      return state.meta;
+    }
     try {
       state.meta = await api('/api/meta');
     } catch {}
@@ -189,6 +246,8 @@ function createStoreInstance(demoMode) {
   async function lookupRoom(code) {
     const clean = String(code || '').trim();
     if (!clean) return null;
+    const sb = getSupabase();
+    if (sb) return sb.lookupRoom(clean);
     const data = await api(`/api/rooms/lookup?code=${encodeURIComponent(clean)}`);
     return data.room || null;
   }
@@ -196,6 +255,8 @@ function createStoreInstance(demoMode) {
   async function checkMemberStatus(roomId, name) {
     const cleanRoomId = String(roomId || '').trim();
     if (!cleanRoomId) return { exists: false, has_password: false, role: null };
+    const sb = getSupabase();
+    if (sb) return sb.checkMemberStatus(cleanRoomId, name);
     return api('/api/rooms/check-member', {
       method: 'POST',
       json: { room_id: cleanRoomId, name: String(name || '').trim() }
@@ -204,11 +265,12 @@ function createStoreInstance(demoMode) {
 
   async function loadState() {
     if (adapter) return adapter.loadState();
-    const data = await api('/api/state');
+    const sb = getSupabase();
+    const data = sb ? await sb.getState(state.token) : await api('/api/state');
     state.room = data.room || null;
     state.user = data.user;
     state.members = data.members || [];
-    state.cards = data.cards || [];
+    state.cards = (data.cards || []).map(normalizeCardAssets);
     state.activities = data.activities || [];
     state.notifications = data.notifications || { last_read_activity_id: 0, unread_count: 0, unread_items: [] };
     state.chatUnread = data.chatUnread || { byChannel: {}, total: 0 };
@@ -276,7 +338,32 @@ function createStoreInstance(demoMode) {
   function connectSSE() {
     if (demoMode) return;
     closeSse();
-    const es = new EventSource(`/api/events?token=${encodeURIComponent(state.token)}`);
+    const sb = getSupabase();
+    if (sb && state.room?.id && state.user) {
+      sb.subscribeRoom(state.room.id, state.user, {
+        onBoardEvent: () => {
+          loadState().catch(() => {});
+          if (state.activeCard?.id) {
+            openCardDetail(state.activeCard.id).catch(() => {});
+          }
+        },
+        onChatEvent: (ch) => {
+          if (getCurrentPage() === 'chat' && state.activeChatChannel === ch) {
+            loadChatChannel(ch).catch(() => {});
+          } else {
+            loadState().catch(() => {});
+          }
+        },
+        onPresence: (online) => {
+          state.onlineMembers = online || {};
+        }
+      }).then((unsub) => {
+        sbUnsubscribe = unsub;
+      });
+      return;
+    }
+
+    const es = new EventSource(`${getApiBaseUrl()}/api/events?token=${encodeURIComponent(state.token)}`);
     sse = es;
 
     es.addEventListener('open', () => {
@@ -298,7 +385,9 @@ function createStoreInstance(demoMode) {
 
     es.addEventListener('chat_message', (e) => {
       try {
-        handleIncomingChatMessage(JSON.parse(e.data), getCurrentPage());
+        const parsed = JSON.parse(e.data);
+        if (parsed.message) parsed.message = normalizeChatMessage(parsed.message);
+        handleIncomingChatMessage(parsed, getCurrentPage());
       } catch {}
     });
 
@@ -307,7 +396,7 @@ function createStoreInstance(demoMode) {
         const payload = JSON.parse(e.data);
         if (payload.room) state.room = payload.room;
         if (payload.members) state.members = payload.members;
-        if (payload.cards) state.cards = payload.cards;
+        if (payload.cards) state.cards = payload.cards.map(normalizeCardAssets);
         if (payload.activity) {
           state.activities = [payload.activity, ...state.activities.filter((a) => a.id !== payload.activity.id)].slice(0, 60);
           handleIncomingActivity(payload.activity);
@@ -317,7 +406,7 @@ function createStoreInstance(demoMode) {
           closeDetailDrawer();
           showToast('该任务已被撤回或删除');
         } else if (payload.card && state.activeCard && state.activeCard.id === payload.card.id) {
-          state.activeCard = payload.card;
+          state.activeCard = normalizeCardAssets(payload.card);
         }
       } catch {}
     });
@@ -362,7 +451,10 @@ function createStoreInstance(demoMode) {
   }
 
   async function enterRoom(payload) {
-    const data = await api('/api/auth/enter', { method: 'POST', json: payload });
+    const sb = getSupabase();
+    const data = sb
+      ? await sb.enterRoom(payload)
+      : await api('/api/auth/enter', { method: 'POST', json: payload });
     state.token = data.token;
     safeSetStorage(TOKEN_KEY, data.token);
     safeSetStorage(LAST_ROOM_KEY, data.user.room_id);
@@ -373,6 +465,31 @@ function createStoreInstance(demoMode) {
     await loadState();
     connectSSE();
     return data;
+  }
+
+  function resetLiveSession() {
+    if (demoMode) return;
+    closeSse();
+    state.token = safeGetStorage(TOKEN_KEY, '');
+    state.room = null;
+    state.user = null;
+    state.cards = [];
+    state.members = [];
+    state.activities = [];
+    state.chatMessagesByChannel = {};
+    state.chatUnread = { byChannel: {}, total: 0 };
+    state.activeChatChannel = 'group';
+    state.activeTeamMobileRole = null;
+    state.pendingChatImageUrl = null;
+    state.pendingCommentImageUrl = null;
+    state.selectedAuthRoomId = safeGetStorage(LAST_ROOM_KEY, '');
+    state.initialized = false;
+    closeDetailDrawer();
+    closeActivityDrawer();
+  }
+
+  if (!demoMode) {
+    onDataSourceChanged(() => resetLiveSession());
   }
 
   function logout(askConfirm = true) {
@@ -399,6 +516,13 @@ function createStoreInstance(demoMode) {
 
   async function updateMyStatus(nextState, todayFocus) {
     if (adapter) return adapter.updateMyStatus(nextState, todayFocus);
+    const sb = getSupabase();
+    if (sb) {
+      await sb.updateProfile(state.token, { state: nextState, today_focus: todayFocus });
+      await loadState();
+      showToast('今日进度已更新');
+      return;
+    }
     await api('/api/members/me', {
       method: 'PATCH',
       json: { state: nextState, today_focus: todayFocus }
@@ -408,33 +532,63 @@ function createStoreInstance(demoMode) {
 
   async function createCard(payload) {
     if (adapter) return adapter.createCard(payload);
+    const sb = getSupabase();
+    if (sb) {
+      const res = await sb.createCard(state.token, payload);
+      await loadState();
+      return { ...res, card: normalizeCardAssets(res.card) };
+    }
     const res = await api('/api/cards', { method: 'POST', json: payload });
-    return res;
+    return { ...res, card: normalizeCardAssets(res.card) };
   }
 
   async function openCardDetail(cardId) {
     if (adapter) return adapter.openCardDetail(cardId);
-    const { card } = await api(`/api/cards/${cardId}`);
+    const sb = getSupabase();
+    const { card } = sb ? await sb.getCardDetail(state.token, cardId) : await api(`/api/cards/${cardId}`);
     state.pendingCommentImageUrl = null;
-    state.activeCard = card;
-    return card;
+    state.activeCard = normalizeCardAssets(card);
+    return state.activeCard;
   }
 
   async function acceptCard(cardId) {
     if (adapter) return adapter.acceptCard(cardId);
+    const sb = getSupabase();
+    if (sb) {
+      const res = await sb.acceptCard(state.token, cardId);
+      await loadState();
+      if (state.activeCard?.id === Number(cardId)) state.activeCard = normalizeCardAssets(res.card);
+      showToast('已确认接取，任务进入进行中');
+      return;
+    }
     await api(`/api/cards/${cardId}/accept`, { method: 'POST' });
     showToast('已确认接取，任务进入进行中');
   }
 
   async function deliverCard(cardId, note = '', isSelf = false) {
     if (adapter) return adapter.deliverCard(cardId, note, isSelf);
+    const sb = getSupabase();
+    if (sb) {
+      const res = await sb.deliverCard(state.token, cardId, note);
+      await loadState();
+      if (state.activeCard?.id === Number(cardId)) state.activeCard = normalizeCardAssets(res.card);
+      showToast(isSelf ? '已标记完成' : '已交付给需求发起人验收');
+      return;
+    }
     await api(`/api/cards/${cardId}/deliver`, { method: 'POST', json: { note } });
     showToast(isSelf ? '已标记完成' : '已交付给需求发起人验收');
   }
 
   async function reviewCard(cardId, decision, note = '', assigneeLabel = '') {
     if (adapter) return adapter.reviewCard(cardId, decision, note);
-    await api(`/api/cards/${cardId}/review`, { method: 'POST', json: { decision, note } });
+    const sb = getSupabase();
+    if (sb) {
+      const res = await sb.reviewCard(state.token, cardId, decision, note);
+      await loadState();
+      if (state.activeCard?.id === Number(cardId)) state.activeCard = normalizeCardAssets(res.card);
+    } else {
+      await api(`/api/cards/${cardId}/review`, { method: 'POST', json: { decision, note } });
+    }
     if (decision === 'approve') {
       showToast('已验收完成');
     } else {
@@ -444,24 +598,51 @@ function createStoreInstance(demoMode) {
 
   async function updateCard(cardId, patch, toastMsg = '已保存') {
     if (adapter) return adapter.updateCard(cardId, patch, toastMsg);
-    await api(`/api/cards/${cardId}`, { method: 'PATCH', json: patch });
+    const sb = getSupabase();
+    if (sb) {
+      const res = await sb.updateCard(state.token, cardId, patch);
+      await loadState();
+      if (state.activeCard?.id === Number(cardId)) state.activeCard = normalizeCardAssets(res.card);
+    } else {
+      await api(`/api/cards/${cardId}`, { method: 'PATCH', json: patch });
+    }
     if (toastMsg) showToast(toastMsg);
   }
 
   async function handoffCard(cardId, payload, targetLabel = '') {
     if (adapter) return adapter.handoffCard(cardId, payload, targetLabel);
-    await api(`/api/cards/${cardId}/handoff`, { method: 'POST', json: payload });
+    const sb = getSupabase();
+    if (sb) {
+      const res = await sb.handoffCard(state.token, cardId, payload);
+      await loadState();
+      if (state.activeCard?.id === Number(cardId)) state.activeCard = normalizeCardAssets(res.card);
+    } else {
+      await api(`/api/cards/${cardId}/handoff`, { method: 'POST', json: payload });
+    }
     if (targetLabel) showToast(`已转派给 ${targetLabel}`);
   }
 
   async function deleteCard(cardId) {
     if (adapter) return adapter.deleteCard(cardId);
-    await api(`/api/cards/${cardId}`, { method: 'DELETE' });
+    const sb = getSupabase();
+    if (sb) {
+      await sb.deleteCard(state.token, cardId);
+      await loadState();
+    } else {
+      await api(`/api/cards/${cardId}`, { method: 'DELETE' });
+    }
     closeDetailDrawer();
   }
 
   async function addComment(cardId, content, imageUrl = null) {
     if (adapter) return adapter.addComment(cardId, content, imageUrl);
+    const sb = getSupabase();
+    if (sb) {
+      const res = await sb.addComment(state.token, cardId, content, imageUrl);
+      if (state.activeCard?.id === Number(cardId)) state.activeCard = normalizeCardAssets(res.card);
+      await loadState();
+      return;
+    }
     await api(`/api/cards/${cardId}/comments`, {
       method: 'POST',
       json: { content, image_url: imageUrl }
@@ -474,16 +655,37 @@ function createStoreInstance(demoMode) {
       throw new Error('讨论区与聊天仅支持 PNG / JPG / WEBP / GIF 图片');
     }
     if (adapter) return adapter.uploadFile(file, cardId);
+    const sb = getSupabase();
+    if (sb) {
+      const res = await sb.uploadFile(state.token, file, cardId, state.room?.id || 'shared');
+      if (cardId !== null && res?.card) {
+        if (state.activeCard?.id === Number(cardId)) state.activeCard = normalizeCardAssets(res.card);
+        await loadState();
+      }
+      return res;
+    }
     const headers = {
       'Content-Type': file.type || 'application/octet-stream',
       'X-Filename': encodeURIComponent(file.name || `file-${Date.now()}.png`)
     };
     if (cardId !== null) headers['X-Card-Id'] = String(cardId);
-    return api('/api/uploads', { method: 'POST', headers, body: file });
+    const res = await api('/api/uploads', { method: 'POST', headers, body: file });
+    if (res?.url) res.url = resolveAssetUrl(res.url);
+    if (res?.card) res.card = normalizeCardAssets(res.card);
+    return res;
   }
 
   async function deleteAttachment(attId) {
     if (adapter) return adapter.deleteAttachment(attId);
+    const sb = getSupabase();
+    if (sb) {
+      const res = await sb.deleteAttachment(state.token, attId);
+      if (res?.card && state.activeCard?.id === res.card.id) {
+        state.activeCard = normalizeCardAssets(res.card);
+      }
+      await loadState();
+      return;
+    }
     await api(`/api/attachments/${attId}`, { method: 'DELETE' });
   }
 
@@ -495,6 +697,10 @@ function createStoreInstance(demoMode) {
       state.notifications.unread_items = [];
       if (adapter) {
         adapter.markNotificationsRead();
+      } else if (getSupabase()) {
+        getSupabase().markNotificationsRead(state.token)
+          .then((res) => { state.notifications.last_read_activity_id = res.last_read_activity_id; })
+          .catch(() => {});
       } else {
         api('/api/notifications/read', { method: 'POST' })
           .then((res) => {
@@ -507,18 +713,31 @@ function createStoreInstance(demoMode) {
 
   async function loadChatChannel(channel) {
     if (adapter) return adapter.loadChatChannel(channel);
-    const data = await api(`/api/chat/messages?channel=${encodeURIComponent(channel)}`);
-    state.chatMessagesByChannel[data.channel] = data.messages || [];
+    const sb = getSupabase();
+    const data = sb
+      ? await sb.listChat(state.token, channel)
+      : await api(`/api/chat/messages?channel=${encodeURIComponent(channel)}`);
+    state.chatMessagesByChannel[data.channel] = (data.messages || []).map(normalizeChatMessage);
     if (data.chatUnread) state.chatUnread = data.chatUnread;
-    return data.messages || [];
+    return state.chatMessagesByChannel[data.channel];
   }
 
   async function sendChatMessage(channel, content, imageUrl = null) {
     if (adapter) return adapter.sendChatMessage(channel, content, imageUrl);
-    const res = await api('/api/chat/messages', {
-      method: 'POST',
-      json: { channel, content, image_url: imageUrl }
-    });
+    const sb = getSupabase();
+    const res = sb
+      ? await sb.sendChat(state.token, channel, content, imageUrl)
+      : await api('/api/chat/messages', {
+          method: 'POST',
+          json: { channel, content, image_url: imageUrl }
+        });
+    if (sb && res?.message) {
+      const msg = normalizeChatMessage(res.message);
+      const list = state.chatMessagesByChannel[channel] || [];
+      if (!list.some((m) => m.id === msg.id)) {
+        state.chatMessagesByChannel[channel] = [...list, msg];
+      }
+    }
     if (res.chatUnread) state.chatUnread = res.chatUnread;
     return res;
   }
@@ -558,6 +777,7 @@ function createStoreInstance(demoMode) {
     loadState,
     enterRoom,
     logout,
+    resetLiveSession,
     updateMyStatus,
     createCard,
     openCardDetail,

@@ -11,6 +11,8 @@ import {
   parseRoomCodeInput,
   isRoomAdminKeyFormat
 } from '../utils/format.js';
+import { useDataSource, getApiBaseUrl } from '../composables/useDataSource.js';
+import { createSupabaseAdapter } from '../composables/useSupabaseAdapter.js';
 
 const props = defineProps({
   store: { type: Object, required: true }
@@ -19,6 +21,7 @@ const props = defineProps({
 const router = useRouter();
 const { hm, sec, dateStr } = useClock();
 const { themeLabel, toggleTheme } = useTheme();
+const { source, sourceBadgeText } = useDataSource();
 
 const roomInput = ref('');
 const resolvedRoom = ref(null);
@@ -200,14 +203,20 @@ async function jumpToAdminWithKey() {
   errorMsg.value = '';
   submitting.value = true;
   try {
-    const res = await fetch('/api/admin/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ admin_key: key })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || '管理密钥不正确');
+    let data;
+    if (source.mode === 'supabase') {
+      const sb = createSupabaseAdapter(source);
+      data = await sb.adminLogin(key);
+    } else {
+      const res = await fetch(`${getApiBaseUrl()}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ admin_key: key })
+      });
+      data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || '管理密钥不正确');
+      }
     }
     try {
       sessionStorage.setItem(ADMIN_TOKEN_KEY, data.token);
@@ -493,6 +502,8 @@ onBeforeUnmount(() => {
         <span>BLACKBOARD · ISOLATED WORKSPACES</span>
       </div>
       <div class="auth-footer-r">
+        <RouterLink to="/connect" class="footer-action" style="text-decoration:none;">■ {{ sourceBadgeText }}</RouterLink>
+        <span class="footer-sep"></span>
         <RouterLink to="/home" class="footer-action" style="text-decoration:none;">■ HOME</RouterLink>
         <span class="footer-sep"></span>
         <RouterLink to="/demo" class="footer-action" style="text-decoration:none;">■ DEMO</RouterLink>

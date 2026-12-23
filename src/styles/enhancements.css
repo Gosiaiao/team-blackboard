@@ -686,3 +686,151 @@
     padding: 14px 12px;
   }
 }
+
+/* ========== BYOB Data Source Connector (/connect) ========== */
+.source-mini-badge {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border: 1px solid var(--orange);
+  color: var(--orange);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  text-decoration: none;
+  width: fit-content;
+}
+
+.connect-main {
+  max-width: 980px;
+}
+
+.connect-banner {
+  padding: 12px 16px;
+  border: 2px solid var(--lime-ink);
+  color: var(--lime-ink);
+  background: var(--card);
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.connect-current-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--faint);
+  border-left: 3px solid var(--orange);
+  font-size: 13px;
+}
+
+.connect-current-label {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--mute);
+  margin-right: 8px;
+}
+
+.connect-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.connect-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--faint);
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.connect-tab strong {
+  font-size: 14.5px;
+}
+
+.connect-tab span {
+  font-size: 12px;
+  color: var(--mute);
+}
+
+.connect-tab.active {
+  border: 2px solid var(--orange);
+}
+
+.connect-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.connect-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.connect-step-num {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border: 1px solid var(--orange);
+  color: var(--orange);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.connect-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.connect-full {
+  grid-column: 1 / -1;
+}
+
+.connect-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.connect-share-box {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--orange);
+}
+
+.connect-sql-preview {
+  margin: 12px 0 0;
+  padding: 12px;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--faint);
+  background: var(--bg, #111);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+@media (max-width: 760px) {
+  .connect-tabs,
+  .connect-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .connect-step {
+    flex-direction: column;
+    gap: 8px;
+  }
+}

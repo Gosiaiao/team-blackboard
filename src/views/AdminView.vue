@@ -5,11 +5,22 @@ import { useClock } from '../composables/useClock.js';
 import { useTheme } from '../composables/useTheme.js';
 import { showToast } from '../composables/useToast.js';
 import { ADMIN_TOKEN_KEY, copyText, isTouchOrMobile } from '../utils/format.js';
+import {
+  useDataSource,
+  getApiBaseUrl,
+  buildInviteUrl
+} from '../composables/useDataSource.js';
+import { createSupabaseAdapter } from '../composables/useSupabaseAdapter.js';
 
 const route = useRoute();
 const router = useRouter();
 const { hm, sec, dateStr } = useClock();
 const { themeLabel, toggleTheme } = useTheme();
+const { source, sourceBadgeText } = useDataSource();
+
+function getSbAdmin() {
+  return source.mode === 'supabase' ? createSupabaseAdapter(source) : null;
+}
 
 const gateMode = ref(route.query.mode === 'create' ? 'create' : 'login'); // login | create
 const token = ref('');
@@ -51,7 +62,7 @@ const totalOnline = computed(() => rooms.value.reduce((sum, r) => sum + r.member
 const totalActiveCards = computed(() => rooms.value.reduce((sum, r) => sum + r.active_card_count, 0));
 
 function roomInviteUrl(roomId) {
-  return `${window.location.origin}/r/${encodeURIComponent(roomId)}`;
+  return buildInviteUrl(roomId);
 }
 
 function showSecretCard(title, room, adminKey) {
@@ -74,7 +85,8 @@ async function adminApi(url, options = {}) {
     fetchOpts.body = JSON.stringify(fetchOpts.json);
     delete fetchOpts.json;
   }
-  const res = await fetch(url, fetchOpts);
+  const fullUrl = url.startsWith('/api/') ? `${getApiBaseUrl()}${url}` : url;
+  const res = await fetch(fullUrl, fetchOpts);
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && url !== '/api/admin/login') {
     logoutAdmin(false);
@@ -85,7 +97,8 @@ async function adminApi(url, options = {}) {
 }
 
 async function loadOverview() {
-  const data = await adminApi('/api/admin/overview');
+  const sb = getSbAdmin();
+  const data = sb ? await sb.adminOverview(token.value) : await adminApi('/api/admin/overview');
   scope.value = data.scope === 'super' ? 'super' : 'room';
   scopedRoomId.value = data.room_id || null;
   roles.value = data.roles || [];
@@ -118,10 +131,13 @@ function logoutAdmin(ask = true, redirectMode = '') {
 async function handleLogin() {
   loginError.value = '';
   try {
-    const data = await adminApi('/api/admin/login', {
-      method: 'POST',
-      json: { admin_key: keyInput.value }
-    });
+    const sb = getSbAdmin();
+    const data = sb
+      ? await sb.adminLogin(keyInput.value)
+      : await adminApi('/api/admin/login', {
+          method: 'POST',
+          json: { admin_key: keyInput.value }
+        });
     token.value = data.token;
     scope.value = data.scope === 'super' ? 'super' : 'room';
     scopedRoomId.value = data.room_id || null;
@@ -146,13 +162,19 @@ async function handlePublicCreateRoom() {
   }
   creating.value = true;
   try {
-    const res = await fetch('/api/rooms/create', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, passcode })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `创建失败 (${res.status})`);
+    const sb = getSbAdmin();
+    let data;
+    if (sb) {
+      data = await sb.adminCreateRoom({ name, passcode });
+    } else {
+      const res = await fetch(`${getApiBaseUrl()}/api/rooms/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, passcode })
+      });
+      data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `创建失败 (${res.status})`);
+    }
 
     token.value = data.token;
     scope.value = 'room';
@@ -215,10 +237,13 @@ async function renameRoom(room) {
   const next = prompt('请输入新的房间名称：', room.name);
   if (!next || !next.trim() || next.trim() === room.name) return;
   try {
-    const res = await adminApi(`/api/admin/rooms/${encodeURIComponent(room.id)}`, {
-      method: 'PATCH',
-      json: { name: next.trim() }
-    });
+    const sb = getSbAdmin();
+    const res = sb
+      ? await sb.adminUpdateRoom(token.value, room.id, { name: next.trim() })
+      : await adminApi(`/api/admin/rooms/${encodeURIComponent(room.id)}`, {
+          method: 'PATCH',
+          json: { name: next.trim() }
+        });
     rooms.value = res.rooms;
     if (secretReveal.value?.roomId === room.id) {
       secretReveal.value.roomName = res.room.name;
@@ -236,10 +261,13 @@ async function savePasscode(roomId) {
     return;
   }
   try {
-    const res = await adminApi(`/api/admin/rooms/${encodeURIComponent(roomId)}`, {
-      method: 'PATCH',
-      json: { passcode }
-    });
+    const sb = getSbAdmin();
+    const res = sb
+      ? await sb.adminUpdateRoom(token.value, roomId, { passcode })
+      : await adminApi(`/api/admin/rooms/${encodeURIComponent(roomId)}`, {
+          method: 'PATCH',
+          json: { passcode }
+        });
     rooms.value = res.rooms;
     passcodeDrafts.value[roomId] = '';
     if (secretReveal.value?.roomId === roomId) {
@@ -254,10 +282,13 @@ async function savePasscode(roomId) {
 async function regenPasscode(roomId) {
   if (!confirm('确认随机重置该房间的加入口令？（不影响已注册老成员用个人密码登录）')) return;
   try {
-    const res = await adminApi(`/api/admin/rooms/${encodeURIComponent(roomId)}`, {
-      method: 'PATCH',
-      json: { regenerate_passcode: true }
-    });
+    const sb = getSbAdmin();
+    const res = sb
+      ? await sb.adminUpdateRoom(token.value, roomId, { regenerate_passcode: true })
+      : await adminApi(`/api/admin/rooms/${encodeURIComponent(roomId)}`, {
+          method: 'PATCH',
+          json: { regenerate_passcode: true }
+        });
     rooms.value = res.rooms;
     if (secretReveal.value?.roomId === roomId) {
       secretReveal.value.passcode = res.room.passcode;
@@ -271,9 +302,12 @@ async function regenPasscode(roomId) {
 async function rotateAdminKey(room) {
   if (!confirm(`确认重置房间「${room.name}」的管理密钥？\n重置后旧的 rmk_ 管理密钥立即失效，请立刻保存新密钥！`)) return;
   try {
-    const res = await adminApi(`/api/admin/rooms/${encodeURIComponent(room.id)}/rotate-admin-key`, {
-      method: 'POST'
-    });
+    const sb = getSbAdmin();
+    const res = sb
+      ? await sb.adminRotateKey(token.value, room.id)
+      : await adminApi(`/api/admin/rooms/${encodeURIComponent(room.id)}/rotate-admin-key`, {
+          method: 'POST'
+        });
     rooms.value = res.rooms;
     showSecretCard('管理密钥已重置 — 旧密钥已失效，请保存新密钥', res.room, res.admin_key);
     showToast('已生成新的房间管理密钥');
@@ -284,18 +318,25 @@ async function rotateAdminKey(room) {
 
 async function exportRoom(room) {
   try {
-    const res = await fetch(`/api/admin/rooms/${encodeURIComponent(room.id)}/export`, {
-      headers: token.value ? { 'X-Admin-Token': token.value } : {}
-    });
-    if (res.status === 401) {
-      logoutAdmin(false);
-      throw new Error('管理会话已失效，请重新登录');
+    const sb = getSbAdmin();
+    let blob;
+    if (sb) {
+      const exported = await sb.adminExportRoom(token.value, room.id);
+      blob = new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json;charset=utf-8' });
+    } else {
+      const res = await fetch(`${getApiBaseUrl()}/api/admin/rooms/${encodeURIComponent(room.id)}/export`, {
+        headers: token.value ? { 'X-Admin-Token': token.value } : {}
+      });
+      if (res.status === 401) {
+        logoutAdmin(false);
+        throw new Error('管理会话已失效，请重新登录');
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `导出失败 (${res.status})`);
+      }
+      blob = await res.blob();
     }
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || `导出失败 (${res.status})`);
-    }
-    const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -313,7 +354,10 @@ async function exportRoom(room) {
 async function deleteRoom(room) {
   if (!confirm(`高危操作：确定删除房间「${room.name}」？\n该房间内的所有成员、任务、聊天记录和附件将被永久清除！`)) return;
   try {
-    const res = await adminApi(`/api/admin/rooms/${encodeURIComponent(room.id)}`, { method: 'DELETE' });
+    const sb = getSbAdmin();
+    const res = sb
+      ? await sb.adminDeleteRoom(token.value, room.id)
+      : await adminApi(`/api/admin/rooms/${encodeURIComponent(room.id)}`, { method: 'DELETE' });
     rooms.value = res.rooms;
     if (secretReveal.value?.roomId === room.id) {
       secretReveal.value = null;
@@ -329,10 +373,13 @@ async function deleteRoom(room) {
 
 async function updateMemberRole(memberId, role) {
   try {
-    const res = await adminApi(`/api/admin/members/${encodeURIComponent(memberId)}`, {
-      method: 'PATCH',
-      json: { role }
-    });
+    const sb = getSbAdmin();
+    const res = sb
+      ? await sb.adminUpdateMember(token.value, memberId, { role })
+      : await adminApi(`/api/admin/members/${encodeURIComponent(memberId)}`, {
+          method: 'PATCH',
+          json: { role }
+        });
     rooms.value = res.rooms;
     showToast('成员职能已更新');
   } catch (err) {
@@ -344,7 +391,10 @@ async function updateMemberRole(memberId, role) {
 async function resetMemberPassword(member) {
   if (!confirm(`重置「${member.name}」的登录密码？重置后该成员下次登录需凭房间口令重新设置个人密码。`)) return;
   try {
-    const res = await adminApi(`/api/admin/members/${encodeURIComponent(member.id)}/reset-password`, { method: 'POST' });
+    const sb = getSbAdmin();
+    const res = sb
+      ? await sb.adminResetPassword(token.value, member.id)
+      : await adminApi(`/api/admin/members/${encodeURIComponent(member.id)}/reset-password`, { method: 'POST' });
     rooms.value = res.rooms;
     showToast(`已重置「${member.name}」的密码`);
   } catch (err) {
@@ -355,7 +405,10 @@ async function resetMemberPassword(member) {
 async function deleteMember(member) {
   if (!confirm(`确定删除成员「${member.name}」？（其未完成任务会自动退回到所在职能组待认领池）`)) return;
   try {
-    const res = await adminApi(`/api/admin/members/${encodeURIComponent(member.id)}`, { method: 'DELETE' });
+    const sb = getSbAdmin();
+    const res = sb
+      ? await sb.adminDeleteMember(token.value, member.id)
+      : await adminApi(`/api/admin/members/${encodeURIComponent(member.id)}`, { method: 'DELETE' });
     rooms.value = res.rooms;
     showToast(`已删除成员「${member.name}」`);
   } catch (err) {
@@ -555,6 +608,8 @@ onMounted(async () => {
         <span>ADMINISTRATION · ISOLATED ROOMS</span>
       </div>
       <div class="auth-footer-r">
+        <RouterLink to="/connect" class="footer-action" style="text-decoration:none;">■ {{ sourceBadgeText }}</RouterLink>
+        <span class="footer-sep"></span>
         <RouterLink to="/home" class="footer-action" style="text-decoration:none;">■ HOME</RouterLink>
         <span class="footer-sep"></span>
         <RouterLink to="/demo" class="footer-action" style="text-decoration:none;">■ DEMO</RouterLink>
@@ -591,6 +646,7 @@ onMounted(async () => {
         >
           另建新房间
         </button>
+        <RouterLink to="/connect" class="btn-secondary btn-sm" style="text-decoration:none;">{{ sourceBadgeText }}</RouterLink>
         <RouterLink to="/home" class="btn-secondary btn-sm" style="text-decoration:none;">项目首页</RouterLink>
         <RouterLink to="/demo" class="btn-secondary btn-sm" style="text-decoration:none;">演示沙盒</RouterLink>
         <RouterLink to="/" class="btn-secondary btn-sm" style="text-decoration:none;">成员登录页</RouterLink>

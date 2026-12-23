@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { RouterLink } from 'vue-router';
 import { useTheme } from '../composables/useTheme.js';
+import { useDataSource } from '../composables/useDataSource.js';
 import { isActionableByMe } from '../utils/format.js';
 
 const props = defineProps({
@@ -11,6 +12,7 @@ const props = defineProps({
 });
 
 const { toggleTheme } = useTheme();
+const { isOrigin, sourceBadgeText } = useDataSource();
 
 const basePrefix = computed(() => (props.demoMode ? '/demo' : ''));
 const roomCode = computed(() => {
@@ -48,6 +50,14 @@ function handleIdentityClick() {
         <div class="brand-stack">
           <span class="brand-name">需求黑板</span>
           <span id="header-room-code" class="brand-code">{{ roomCode }}</span>
+          <RouterLink
+            v-if="!demoMode && !isOrigin"
+            to="/connect"
+            class="source-mini-badge"
+            title="点击切换数据源"
+          >
+            {{ sourceBadgeText }}
+          </RouterLink>
         </div>
       </div>
       <nav class="nav-tabs" role="tablist">

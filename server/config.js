@@ -7,6 +7,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const ROOT_DIR = path.resolve(__dirname, '..');
+
+const ENV_FILE = path.join(ROOT_DIR, '.env');
+if (fs.existsSync(ENV_FILE) && typeof process.loadEnvFile === 'function') {
+  process.loadEnvFile(ENV_FILE);
+}
+
 export const DATA_DIR = process.env.DATA_DIR && process.env.DATA_DIR.trim()
   ? path.resolve(process.env.DATA_DIR.trim())
   : path.join(ROOT_DIR, 'data');
@@ -40,6 +46,7 @@ export const ADMIN_KEY = loadOrCreateAdminKey();
 export const TOKEN_SECRET = process.env.BOARD_TOKEN_SECRET || `blackboard-member-${ADMIN_KEY}`;
 export const ADMIN_TOKEN_SECRET = process.env.ADMIN_TOKEN_SECRET || `blackboard-admin-${ADMIN_KEY}`;
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100MB
+export const CORS_ALLOWED_ORIGINS = String(process.env.CORS_ALLOWED_ORIGINS ?? '*').trim();
 
 export const ALLOWED_FILE_TYPES = {
   '.png': 'image/png',

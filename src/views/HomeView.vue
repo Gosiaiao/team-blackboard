@@ -28,8 +28,8 @@ const features = [
     desc: '服务端原生支持 HTTP Range 206 分片传输，任务内可直接播放 .mp4/.webm 录屏、试听音频并预览高清图片（上限 100MB）。'
   },
   {
-    title: '多房间隔离与实时通讯',
-    desc: '内置管理员控制台创建房间与口令，提供全队大群与严格隔离的一对一私聊，零外部运行时依赖即可本地或容器部署。'
+    title: '支持 BYOB 数据自管（方案 A / C）',
+    desc: '本站点可作为公共前端外壳运行，管理员可在「数据源接入」连接自己的免费 Supabase 或 Docker 自托管后端，并通过 #c= 锚点链接实现零主站泄密一键直达。'
   }
 ];
 </script>
@@ -49,14 +49,17 @@ const features = [
           <RouterLink to="/home" class="nav-tab active" style="text-decoration:none;">
             <span class="nav-idx">01</span><span>项目概览</span>
           </RouterLink>
+          <RouterLink to="/connect" class="nav-tab" style="text-decoration:none;">
+            <span class="nav-idx">02</span><span>数据源接入</span>
+          </RouterLink>
           <RouterLink to="/demo" class="nav-tab" style="text-decoration:none;">
-            <span class="nav-idx">02</span><span>交互沙盒</span>
+            <span class="nav-idx">03</span><span>交互沙盒</span>
           </RouterLink>
           <RouterLink to="/" class="nav-tab" style="text-decoration:none;">
-            <span class="nav-idx">03</span><span>团队工作台</span>
+            <span class="nav-idx">04</span><span>团队工作台</span>
           </RouterLink>
           <RouterLink to="/admin" class="nav-tab" style="text-decoration:none;">
-            <span class="nav-idx">04</span><span>管理控制台</span>
+            <span class="nav-idx">05</span><span>管理控制台</span>
           </RouterLink>
         </nav>
       </div>
@@ -91,7 +94,8 @@ const features = [
               </svg>
             </RouterLink>
             <RouterLink to="/" class="btn-secondary" style="text-decoration:none;">进入团队工作台</RouterLink>
-            <RouterLink to="/admin" class="btn-secondary" style="text-decoration:none;">管理员建房</RouterLink>
+            <RouterLink to="/connect" class="btn-secondary" style="text-decoration:none;">接入自有数据库/后端</RouterLink>
+            <RouterLink to="/admin?mode=create" class="btn-secondary" style="text-decoration:none;">创建私有房间</RouterLink>
           </div>
         </article>
 

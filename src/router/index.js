@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router';
 import HomeView from '../views/HomeView.vue';
 import WorkspaceView from '../views/WorkspaceView.vue';
 import AdminView from '../views/AdminView.vue';
+import ConnectView from '../views/ConnectView.vue';
 
 const routes = [
   {
@@ -9,6 +10,12 @@ const routes = [
     name: 'home',
     component: HomeView,
     meta: { title: '项目概览 // WORKSPACE OS' }
+  },
+  {
+    path: '/connect',
+    name: 'connect',
+    component: ConnectView,
+    meta: { title: '数据源接入 // WORKSPACE OS' }
   },
   {
     path: '/admin',
