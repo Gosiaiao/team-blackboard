@@ -1,55 +1,74 @@
 # 需求黑板 // WORKSPACE OS
 
-面向 **策划 / 程序 / 美术 / 文案**（同一职能支持多位成员）的多房间轻量团队协作黑板。零外部 npm 依赖，基于 Node.js 内置 `node:http` 与 `node:sqlite`，开箱支持桌面端、移动端与白昼/暗色主题切换。
+面向 **策划 / 程序 / 美术 / 文案**（同一职能支持多位成员）的多房间轻量团队协作黑板。前端基于 **Vue 3 + Vue Router + Vite** 构建，服务端保持 **Node.js 22 零外部运行时依赖**（仅使用内置 `node:http` 与 `node:sqlite`），支持桌面端、移动端与白昼 / 警戒暗色双主题切换。
 
 ## 核心功能
 
 - **多房间与管理员控制台 (`/admin`)**：
-  - 首次启动会自动生成 24 位随机管理员密钥并写入 `data/admin-key.txt`（也可通过环境变量 `ADMIN_KEY` 指定）。
-  - 管理员可在 `/admin` 创建、重命名、删除房间，查看/自定义/随机重置房间口令，复制房间直达链接 (`/?room=<id>`)，并管理成员（修改职能、重置密码、删除成员）。
-  - 各房间的成员、任务、附件、聊天与 SSE 推送完全隔离。
-- **成员独立密码 + 房间口令**：
-  - 新成员首次加入房间需填写房间口令并设置个人密码；之后直接凭「房间 + 职能 + 昵称 + 个人密码」登录，支持电脑与手机同时在线。
-- **角色优先视角（「需要我处理」）**：
-  - 聚合当前轮到自己处理的事项：待验收、待认领（职能组公共池，先接先得）、待接取、进行中。
-  - 状态流转：**发起人派发 (`待接取/待认领`) → 执行人确认接取 (`进行中`) → 交付验收 (`待验收`) → 发起人确认完成 (`已完成`) 或退回修改**。
-  - 权限约束：他人任务只读；接收他人任务不可修改原标题、说明与优先级，仅可执行标卡点、上传附件、转派和交付。
-- **全队进度**：按策划 / 程序 / 美术 / 文案 4 列展示成员在线状态、今日在做与任务卡片（桌面端支持拖拽转派，手机端提供四职能快捷切换栏与整页横滑同步）。
-- **团队对话**：支持房间内 **全队大群** 与 **一对一私聊**（严格隔离，非参与者无法读取或接收推送），支持粘贴或相册选图与未读提醒。
-- **附件与讨论**：支持图片预览与常见压缩包、文档、音频、工程源文件上传，单文件上限 100 MB，流式读写降低内存占用。
+  - 首次启动自动生成 24 位随机管理员密钥并写入 `data/admin-key.txt`（可通过 `ADMIN_KEY` 指定）。
+  - 创建、重命名、删除房间，查看 / 修改 / 随机重置房间口令，复制直达链接 (`/?room=<id>`)，管理成员（改职能、重置密码、删除）。
+- **独立项目概览首页 (`/home`) 与隔离演示沙盒 (`/demo`)**：
+  - `/home` 提供项目介绍、架构流程与内嵌 `.mp4` 演示视频预览，方便对外展示与课程交付。
+  - `/demo`（含 `/demo/mine`、`/demo/team`、`/demo/chat`）为纯前端隔离沙盒，零后端写入，预置 3 条客观流转任务、历史轨迹与演示视频/架构图，支持一键切换策划 / 程序 / 美术 / 文案四视角与重置沙盒。
+- **角色优先队列与搜索 / 筛选 / 排序**：
+  - 默认展示「需要我处理」待办（待验收 / 待认领 / 待接取 / 进行中）。
+  - 支持按关键词、优先级（紧急 / 重要 / 常规）、仅看卡点实时筛选，并切换「重要度优先 / 最近更新 / 最新创建 / 低优先级优先」排序。
+- **单任务全链路历史轨迹**：
+  - 详情抽屉底部支持切换 `LOG 讨论` 与 `HISTORY 历史轨迹`，基于 `activities` 表只读还原从创建、接取、规格更新、标卡点、传附件、转派到交付验收的完整时间线。
+- **多媒体附件内联流式预览**：
+  - 服务端原生支持 HTTP `Range` (`206 Partial Content` / `416`) 分片传输，任务内可直接播放 `.mp4` / `.webm` 视频、试听 `.mp3` / `.wav` / `.ogg` 音频、预览图片与下载各类源文件（单文件上限 100 MB）。
+- **全队进度与团队对话**：
+  - `/team` 按四职能列展示在线状态、今日在做与任务（桌面端拖拽转派，手机端四职能快捷 Tab 与横滑同步）。
+  - `/chat` 提供房间内全队大群与严格隔离的一对一私聊，支持 `@` 提及、粘贴或相册发图与 SSE 实时推送。
 
-## 方式一：直接在自己电脑上运行（无需 `npm install`）
+## 页面路由
+
+| 路径 | 说明 |
+| --- | --- |
+| `/`、`/?room=<id>` | 成员认证门户与工作台入口（已登录直入） |
+| `/mine`、`/team`、`/chat` | 工作台嵌套视图：需要我处理 / 全队进度 / 团队对话 |
+| `/home` | 独立项目概览首页（含演示视频） |
+| `/demo`、`/demo/mine`、`/demo/team`、`/demo/chat` | 纯前端隔离演示沙盒（零后端写请求） |
+| `/admin` | 管理员控制台（创建房间、口令与成员管理） |
+
+## 本地开发与生产构建
 
 要求 **Node.js >= 22.5.0**。
+
+### 生产构建启动
 
 ```bash
 git clone https://github.com/Gosiaiao/team-blackboard.git
 cd team-blackboard
+npm install
+npm run build
 npm start
 ```
 
-- 成员入口：`http://localhost:3080`
+- 项目首页：`http://localhost:3080/home`
+- 演示沙盒：`http://localhost:3080/demo`
+- 成员工作台：`http://localhost:3080`
 - 管理员控制台：`http://localhost:3080/admin`
-- 首次启动的管理员密钥会打印在终端，并保存在 `data/admin-key.txt`。进入 `/admin` 创建第一个房间后，把网址和房间口令发给队友即可。
 
-### 让队友连到你的电脑
+> 服务端优先托管 `dist/` 构建产物；若未执行 `npm run build`，仍会自动回退使用保留的旧版 `public/` 静态页面。
 
-1. **同一局域网（办公室 / 宿舍 / 同一 Wi-Fi）**：
-   - 服务默认监听 `0.0.0.0:3080`。
-   - 放行本机防火墙的 TCP `3080` 端口（Windows 需在防火墙入站规则允许端口或 `node.exe`）。
-   - 队友在浏览器访问 `http://<你的局域网IP>:3080`。
-2. **远程公网访问（无公网 IP，推荐 Cloudflare Tunnel）**：
-   - 保持本机 `npm start` 运行，另开终端执行：
-     ```bash
-     cloudflared tunnel --url http://127.0.0.1:3080
-     ```
-   - 会返回一个自带 HTTPS 的临时公网链接（支持 SSE 实时推送）；如需固定域名，可在 Cloudflare Zero Trust 控制台创建命名 Tunnel。
-3. **虚拟局域网（不暴露公网）**：
-   - 团队成员安装 Tailscale 或 ZeroTier 组网后，直接通过虚拟 IP + `:3080` 访问。
+### 前后端开发联调
 
-> 注意：运行在个人电脑上时，电脑关机、休眠或断网后网站会离线；所有数据保存在本地 `data/` 目录。
+终端 1（启动后端 API 与 SSE 服务，监听 `3080`）：
 
-## 方式二：Docker Compose 自部署（本机或 VPS）
+```bash
+npm run dev:server
+```
+
+终端 2（启动 Vite 热更新开发服务器，默认 `5173`，已代理 `/api` 与 `/uploads`）：
+
+```bash
+npm run dev:client
+```
+
+## Docker 部署（两阶段构建）
+
+仓库 `Dockerfile` 使用两阶段 `node:22-slim` 构建，最终运行镜像仅包含 `server/` 与构建产物 `dist/`（无前端构建依赖）：
 
 ```bash
 cp .env.example .env
@@ -57,35 +76,29 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-数据会持久化挂载到当前目录的 `./data`（对应容器内 `/data`）。
+持久化数据挂载到 `./data:/data`（包含 `blackboard.db`、`admin-key.txt` 与 `uploads/`）。
 
-## 方式三：Railway（绑定 GitHub 仓库部署）
+## Railway 部署
 
-仓库已包含 `Dockerfile` 与 `railway.json`，在 Railway 导入仓库后：
+已包含 `Dockerfile` 与 `railway.json`：
 
-1. 为服务挂载一个 **Volume**，挂载路径填 `/data`（**必须挂载**，否则重启/重新部署会清空数据库和附件）。
-2. 在 **Variables** 中配置：
-   - `DATA_DIR=/data`
-   - `ADMIN_KEY=<自定义强管理员密钥>`
-3. 在 **Settings → Networking** 生成公网域名（或绑定自定义域名）。
+1. 为服务挂载 **Volume** 到 `/data`（必选）。
+2. 在 **Variables** 中配置 `DATA_DIR=/data` 与 `ADMIN_KEY=<强密钥>`。
+3. 在 **Settings → Networking** 生成公网域名或绑定子域名。
 
-> 如部署到其他容器平台（Fly.io、Render 等），同样需要确保挂载持久化磁盘到 `DATA_DIR` 所指路径。
-
-## 环境变量说明
+## 环境变量
 
 | 变量名 | 默认值 | 说明 |
 | --- | --- | --- |
 | `HOST` | `0.0.0.0` | 监听地址 |
-| `PORT` | `3080` | 监听端口（PaaS 平台注入的 `PORT` 会自动生效） |
-| `DATA_DIR` | `./data`（Docker 内为 `/data`） | 数据目录，存放 `blackboard.db`、`admin-key.txt` 和 `uploads/` |
-| `ADMIN_KEY` | 首次启动自动随机生成 | 管理员控制台 `/admin` 登录密钥 |
-| `BOARD_TOKEN_SECRET` | 基于 `ADMIN_KEY` 派生 | 成员登录 Token 签名密钥 |
-| `ADMIN_TOKEN_SECRET` | 基于 `ADMIN_KEY` 派生 | 管理员会话 Token 签名密钥 |
+| `PORT` | `3080` | 监听端口 |
+| `DATA_DIR` | `./data`（Docker 内为 `/data`） | 持久化目录 |
+| `ADMIN_KEY` | 首次启动自动随机生成 | 管理员控制台登录密钥 |
+| `BOARD_TOKEN_SECRET` | 基于 `ADMIN_KEY` 派生 | 成员会话签名密钥 |
+| `ADMIN_TOKEN_SECRET` | 基于 `ADMIN_KEY` 派生 | 管理员会话签名密钥 |
 
-## 反向代理注意（Nginx / Caddy）
+## 反向代理说明
 
-本应用使用 **SSE (`/api/events`)** 推送实时更新，配置反向代理时请关闭响应缓冲（例如 Caddy 设置 `flush_interval -1`，Nginx 设置 `proxy_buffering off;` 并放宽 `client_max_body_size 100m;`）。
-
-## 数据备份与迁移
-
-所有持久化数据都在 `DATA_DIR`（默认 `data/`）内，包含 `blackboard.db`（WAL 模式下请先停服或连同 `-wal`/`-shm` 一起复制）、`admin-key.txt` 与 `uploads/`。备份或换机器时直接拷贝该目录即可。
+- SSE 实时推送接口 `GET /api/events` 需关闭代理缓冲（Caddy：`flush_interval -1`；Nginx：`proxy_buffering off;`）。
+- 上传附件最大支持 `100 MB`，Nginx 需设置 `client_max_body_size 100m;`。
+- 应用全部采用相对路径，可直接部署在根域名或任意子域名下。

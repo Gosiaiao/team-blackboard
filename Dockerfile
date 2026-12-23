@@ -1,10 +1,21 @@
-FROM node:22-slim
+FROM node:22-slim AS builder
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci
+
+COPY index.html vite.config.js ./
+COPY src ./src
+RUN npm run build
+
+FROM node:22-slim AS runner
 
 WORKDIR /app
 
 COPY package.json ./
 COPY server ./server
-COPY public ./public
+COPY --from=builder /app/dist ./dist
 
 RUN mkdir -p /data
 

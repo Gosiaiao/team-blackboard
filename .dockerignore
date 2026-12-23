@@ -3,6 +3,8 @@
 .gdignore
 .env
 data
+dist
+public
 node_modules
 README.md
 docker-compose.yml
