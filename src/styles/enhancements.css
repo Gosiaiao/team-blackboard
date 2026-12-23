@@ -509,4 +509,11 @@
   .home-feature-grid {
     grid-template-columns: 1fr;
   }
+  .home-shell .topbar-right {
+    margin-left: auto;
+  }
+  .home-shell .nav-tab {
+    font-size: 11.5px;
+    padding: 0 4px;
+  }
 }
