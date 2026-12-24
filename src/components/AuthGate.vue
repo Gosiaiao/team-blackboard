@@ -33,6 +33,7 @@ const nickname = ref('');
 const password = ref('');
 const passwordConfirm = ref('');
 const passcode = ref('');
+const passcodeAutoFilled = ref(false);
 const errorMsg = ref('');
 const submitting = ref(false);
 
@@ -103,29 +104,50 @@ async function performLookup(rawVal) {
     return;
   }
 
+  const hashIdx = trimmed.indexOf('#c=');
+  if (hashIdx !== -1) {
+    const hashPart = trimmed.slice(hashIdx);
+    lookupState.value = 'loading';
+    lookupMessage.value = '正在跳转至配置邀请链接...';
+    router.push(`/connect${hashPart}`);
+    return;
+  }
+
   const code = parseRoomCodeInput(trimmed);
   lookupState.value = 'loading';
   lookupMessage.value = '正在检索房间...';
   try {
-    const room = await props.store.lookupRoom(code);
+    const result = await props.store.lookupRoom(code);
+    const room = result?.room || null;
+    const matchedBy = result?.matched_by || 'id';
     if (seq !== lookupSeq) return;
     if (room) {
       resolvedRoom.value = room;
       lookupState.value = 'found';
-      lookupMessage.value = `已定位房间：${room.name}（${room.member_count}人）`;
+      if (matchedBy === 'passcode') {
+        lookupMessage.value = `已通过口令定位房间：${room.name}（${room.member_count}人）`;
+        passcode.value = code;
+        passcodeAutoFilled.value = true;
+      } else {
+        lookupMessage.value = `已定位房间：${room.name}（${room.member_count}人）`;
+        if (passcodeAutoFilled.value) {
+          passcode.value = '';
+          passcodeAutoFilled.value = false;
+        }
+      }
       props.store.state.selectedAuthRoomId = room.id;
       scheduleMemberCheck();
     } else {
       resolvedRoom.value = null;
       lookupState.value = 'not_found';
-      lookupMessage.value = '未找到该房间，请核对房间码或邀请链接';
+      lookupMessage.value = '未找到该房间，请核对房间码、房间口令或邀请链接';
       memberCheck.value = { exists: false, has_password: false, role: null };
     }
   } catch (err) {
     if (seq !== lookupSeq) return;
     resolvedRoom.value = null;
     lookupState.value = 'not_found';
-    lookupMessage.value = err.message || '未找到该房间，请核对房间码或邀请链接';
+    lookupMessage.value = err.message || '未找到该房间，请核对房间码、房间口令或邀请链接';
     memberCheck.value = { exists: false, has_password: false, role: null };
   }
 }
@@ -355,14 +377,14 @@ onBeforeUnmount(() => {
 
           <form id="auth-form" class="auth-form" @submit.prevent="handleSubmit">
             <div class="field">
-              <label for="auth-room-code"><i class="sq-sm"></i>房间码 / 邀请链接或管理密钥 // ROOM CODE OR KEY</label>
+              <label for="auth-room-code"><i class="sq-sm"></i>房间码 / 房间口令 / 邀请链接或管理密钥 // ROOM CODE OR KEY</label>
               <input
                 id="auth-room-code"
                 v-model="roomInput"
                 type="text"
                 autocomplete="off"
                 spellcheck="false"
-                placeholder="输入房间码、粘贴邀请链接，或输入 rmk_ 管理密钥"
+                placeholder="输入房间码(r_...)、房间口令、邀请链接，或 rmk_ 管理密钥"
               />
               <div v-if="lookupState === 'found'" id="auth-room-status" class="room-lookup-status is-ok">
                 <span>✓ {{ lookupMessage }}</span>
@@ -491,7 +513,7 @@ onBeforeUnmount(() => {
             </div>
           </form>
 
-          <p class="auth-foot">房间默认隐藏且互相不可见：成员凭房间码/链接加入，管理员凭独立管理密钥（<code>rmk_...</code>）进入对应管理台</p>
+          <p class="auth-foot">支持输入房间码、房间口令或邀请链接加入；输入 <code>rmk_...</code> 管理密钥直跳管理台</p>
         </div>
       </div>
     </div>

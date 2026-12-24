@@ -247,6 +247,35 @@ export function getPublicRoomInfo(roomId) {
   };
 }
 
+export function lookupPublicRoom(rawCode) {
+  const clean = String(rawCode || '').trim();
+  if (!clean) return { room: null };
+  const byId = getPublicRoomInfo(clean);
+  if (byId) return { room: byId, matched_by: 'id' };
+  if (clean.length >= 4) {
+    const matches = db.prepare(`SELECT id, name FROM rooms WHERE passcode = ? LIMIT 2`).all(clean);
+    if (matches.length === 1) {
+      const countRow = db.prepare(`SELECT COUNT(*) AS cnt FROM members WHERE room_id = ?`).get(matches[0].id);
+      return {
+        room: {
+          id: matches[0].id,
+          name: matches[0].name,
+          member_count: Number(countRow?.cnt || 0)
+        },
+        matched_by: 'passcode'
+      };
+    }
+    if (matches.length > 1) {
+      return {
+        room: null,
+        ambiguous: true,
+        error: '该口令对应多个房间，请改用专属房间码（r_...）或邀请链接定位'
+      };
+    }
+  }
+  return { room: null };
+}
+
 function buildAdminRoomPayload(room, onlineMembersById = {}) {
   const roleOrder = Object.fromEntries(ROLES.map((r, i) => [r.id, i]));
   const stats = db.prepare(`

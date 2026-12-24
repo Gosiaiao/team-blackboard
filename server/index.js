@@ -36,7 +36,7 @@ import {
 import {
   initDb,
   getRoomById,
-  getPublicRoomInfo,
+  lookupPublicRoom,
   getAdminRoomById,
   listAdminRooms,
   createRoom,
@@ -691,17 +691,20 @@ async function handleApi(req, res, urlObj) {
     });
   }
 
-  // Exact room lookup by room code (does not list other rooms or members)
+  // Exact room lookup by room code or unique room passcode (does not list other rooms or members)
   if (method === 'GET' && pathname === '/api/rooms/lookup') {
-    if (!checkRateLimit('room_lookup', req, 60, 60_000)) {
+    if (!checkRateLimit('room_lookup', req, 40, 60_000)) {
       return sendJson(res, 429, { error: '操作过于频繁，请稍后再试' });
     }
     const code = String(urlObj.searchParams.get('code') || '').trim();
-    const room = getPublicRoomInfo(code);
-    if (!room) {
-      return sendJson(res, 404, { error: '未找到该房间，请核对房间码或邀请链接' });
+    const result = lookupPublicRoom(code);
+    if (result.ambiguous) {
+      return sendJson(res, 409, { error: result.error });
     }
-    return sendJson(res, 200, { room });
+    if (!result.room) {
+      return sendJson(res, 404, { error: '未找到该房间，请核对房间码、房间口令或邀请链接' });
+    }
+    return sendJson(res, 200, { room: result.room, matched_by: result.matched_by });
   }
 
   // Exact member status check for unified login form (does not reveal other members)

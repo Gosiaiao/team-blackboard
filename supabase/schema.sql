@@ -468,15 +468,30 @@ $$;
 CREATE OR REPLACE FUNCTION bb_lookup_room(p_room_id TEXT) RETURNS JSONB
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
 DECLARE
+  v_clean TEXT := trim(COALESCE(p_room_id, ''));
   v_r bb_rooms%ROWTYPE;
   v_cnt INT;
+  v_pass_cnt INT;
 BEGIN
-  SELECT * INTO v_r FROM bb_rooms WHERE id = trim(COALESCE(p_room_id, ''));
-  IF NOT FOUND THEN
+  IF v_clean = '' THEN
     RETURN jsonb_build_object('found', false);
   END IF;
-  SELECT COUNT(*) INTO v_cnt FROM bb_members WHERE room_id = v_r.id;
-  RETURN jsonb_build_object('found', true, 'room', jsonb_build_object('id', v_r.id, 'name', v_r.name, 'member_count', v_cnt));
+  SELECT * INTO v_r FROM bb_rooms WHERE id = v_clean;
+  IF FOUND THEN
+    SELECT COUNT(*) INTO v_cnt FROM bb_members WHERE room_id = v_r.id;
+    RETURN jsonb_build_object('found', true, 'matched_by', 'id', 'room', jsonb_build_object('id', v_r.id, 'name', v_r.name, 'member_count', v_cnt));
+  END IF;
+  IF length(v_clean) >= 4 THEN
+    SELECT COUNT(*) INTO v_pass_cnt FROM bb_rooms WHERE passcode = v_clean;
+    IF v_pass_cnt = 1 THEN
+      SELECT * INTO v_r FROM bb_rooms WHERE passcode = v_clean LIMIT 1;
+      SELECT COUNT(*) INTO v_cnt FROM bb_members WHERE room_id = v_r.id;
+      RETURN jsonb_build_object('found', true, 'matched_by', 'passcode', 'room', jsonb_build_object('id', v_r.id, 'name', v_r.name, 'member_count', v_cnt));
+    ELSIF v_pass_cnt > 1 THEN
+      RETURN jsonb_build_object('found', false, 'ambiguous', true, 'error', '该口令对应多个房间，请改用专属房间码（r_...）或邀请链接定位');
+    END IF;
+  END IF;
+  RETURN jsonb_build_object('found', false);
 END;
 $$;
 

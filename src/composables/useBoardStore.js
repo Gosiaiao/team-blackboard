@@ -245,11 +245,11 @@ function createStoreInstance(demoMode) {
 
   async function lookupRoom(code) {
     const clean = String(code || '').trim();
-    if (!clean) return null;
+    if (!clean) return { room: null, matched_by: null };
     const sb = getSupabase();
     if (sb) return sb.lookupRoom(clean);
     const data = await api(`/api/rooms/lookup?code=${encodeURIComponent(clean)}`);
-    return data.room || null;
+    return { room: data.room || null, matched_by: data.matched_by || 'id' };
   }
 
   async function checkMemberStatus(roomId, name) {

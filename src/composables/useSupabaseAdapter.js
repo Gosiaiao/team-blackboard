@@ -62,7 +62,13 @@ export function createSupabaseAdapter(source) {
     // Public room entry
     async lookupRoom(code) {
       const res = await call('bb_lookup_room', { p_room_id: String(code || '').trim() });
-      return res?.found ? res.room : null;
+      if (res?.ambiguous) {
+        throw new Error(res.error || '该口令对应多个房间，请改用专属房间码（r_...）或邀请链接定位');
+      }
+      if (res?.found && res.room) {
+        return { room: res.room, matched_by: res.matched_by || 'id' };
+      }
+      return { room: null, matched_by: null };
     },
     async checkMemberStatus(roomId, name) {
       return call('bb_check_member', {
