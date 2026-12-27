@@ -10,6 +10,7 @@ import MineView from '../components/MineView.vue';
 import TeamView from '../components/TeamView.vue';
 import ChatView from '../components/ChatView.vue';
 import CreateCardModal from '../components/CreateCardModal.vue';
+import MailSettingsModal from '../components/MailSettingsModal.vue';
 import CardDetailDrawer from '../components/CardDetailDrawer.vue';
 import ActivityDrawer from '../components/ActivityDrawer.vue';
 import LightboxModal from '../components/LightboxModal.vue';
@@ -60,6 +61,10 @@ function handleKeydown(e) {
   if (s.state.lightbox.open) return s.closeLightbox();
   if (s.state.isCreateModalOpen) {
     s.state.isCreateModalOpen = false;
+    return;
+  }
+  if (s.state.isMailModalOpen) {
+    s.closeMailModal();
     return;
   }
   if (s.state.activeCard) return s.closeDetailDrawer();
@@ -160,6 +165,7 @@ onBeforeUnmount(() => {
     <ChatView v-else :store="store" />
 
     <CreateCardModal :store="store" />
+    <MailSettingsModal :store="store" />
     <CardDetailDrawer :store="store" />
     <ActivityDrawer :store="store" />
     <LightboxModal :store="store" />

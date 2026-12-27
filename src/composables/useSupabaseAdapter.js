@@ -200,6 +200,17 @@ export function createSupabaseAdapter(source) {
     async markChatRead(token, channel) {
       return call('bb_mark_chat_read', { p_token: token, p_channel: channel || 'group' });
     },
+    async getMailSettings(token) {
+      return call('bb_mail_settings', { p_token: token, p_action: 'get' });
+    },
+    async saveMailSettings(token, { email, email_notify }) {
+      return call('bb_mail_settings', {
+        p_token: token,
+        p_action: 'set',
+        p_email: email || '',
+        p_notify: Boolean(email_notify)
+      });
+    },
 
     // Realtime subscription (graceful degradation if Realtime unavailable)
     async subscribeRoom(roomId, member, { onBoardEvent, onChatEvent, onPresence } = {}) {

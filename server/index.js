@@ -51,6 +51,10 @@ import {
   listMembers,
   getMemberById,
   getMemberAuthByName,
+  getMemberMailSettings,
+  updateMemberMailSettings,
+  getMembersMailTargets,
+  parseMentionedMemberIds,
   setMemberPasswordHash,
   findOrCreateMember,
   updateMemberProfile,
@@ -78,11 +82,37 @@ import {
   markChatRead,
   getChatUnreadSummary
 } from './db.js';
+import { createOfflineNotifier, getMailServiceStatus } from './mailer.js';
 
 initDb();
 
 // Active SSE clients: Map<clientId, { res, user: { id, room_id, role, name } }>
 const sseClients = new Map();
+const lastDisconnectedAt = new Map();
+const testMailCooldown = new Map();
+
+function isMemberOnline(memberId) {
+  for (const { user } of sseClients.values()) {
+    if (user.id === memberId) return true;
+  }
+  return false;
+}
+
+const offlineNotifier = createOfflineNotifier({
+  isMemberOnline,
+  getLastDisconnectedAt: (memberId) => lastDisconnectedAt.get(memberId) || 0,
+  getRoomById,
+  getTargets: getMembersMailTargets
+});
+
+function checkTestMailRate(memberId) {
+  const now = Date.now();
+  const list = (testMailCooldown.get(memberId) || []).filter((ts) => now - ts < 60_000);
+  if (list.length >= 2) return false;
+  list.push(now);
+  testMailCooldown.set(memberId, list);
+  return true;
+}
 
 // Lightweight in-memory sliding-window rate limiter
 const rateLimitBuckets = new Map();
@@ -832,11 +862,16 @@ async function handleApi(req, res, urlObj) {
     });
     const clientId = crypto.randomUUID();
     sseClients.set(clientId, { res, user });
+    lastDisconnectedAt.delete(user.id);
+    offlineNotifier.onMemberConnected(user.id);
     res.write(`event: connected\ndata: ${JSON.stringify({ clientId, user, onlineMembers: getOnlineMembers(user.room_id) })}\n\n`);
     broadcastPresence(user.room_id);
 
     req.on('close', () => {
       sseClients.delete(clientId);
+      if (!isMemberOnline(user.id)) {
+        lastDisconnectedAt.set(user.id, Date.now());
+      }
       broadcastPresence(user.room_id);
     });
     return;
@@ -844,9 +879,11 @@ async function handleApi(req, res, urlObj) {
 
   // Full board state for current room
   if (method === 'GET' && pathname === '/api/state') {
+    const mailSettings = getMemberMailSettings(user.id);
     return sendJson(res, 200, {
       room: { id: room.id, name: room.name },
       user,
+      myMailEnabled: Boolean(mailSettings?.email_notify),
       members: listMembers(user.room_id),
       cards: listCards(user.room_id),
       activities: listActivities(user.room_id, 50),
@@ -854,6 +891,50 @@ async function handleApi(req, res, urlObj) {
       chatUnread: getChatUnreadSummary(user.room_id, user.id),
       onlineMembers: getOnlineMembers(user.room_id)
     });
+  }
+
+  // Personal offline email settings (strictly scoped to user.id)
+  if (pathname === '/api/members/me/mail') {
+    if (method === 'GET') {
+      const settings = getMemberMailSettings(user.id) || { email: '', email_notify: false };
+      return sendJson(res, 200, {
+        ...settings,
+        mailService: getMailServiceStatus()
+      });
+    }
+    if (method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const updated = updateMemberMailSettings(user.id, {
+        email: body.email,
+        email_notify: body.email_notify
+      });
+      if (!updated) return sendJson(res, 404, { error: '未找到当前成员' });
+      if (updated.error) return sendJson(res, 400, { error: updated.error });
+      return sendJson(res, 200, {
+        ...updated.settings,
+        mailService: getMailServiceStatus()
+      });
+    }
+  }
+
+  if (method === 'POST' && pathname === '/api/members/me/mail/test') {
+    if (!checkTestMailRate(user.id)) {
+      return sendJson(res, 429, { error: '测试邮件发送过于频繁，请 1 分钟后再试' });
+    }
+    const settings = getMemberMailSettings(user.id);
+    if (!settings || !settings.email) {
+      return sendJson(res, 400, { error: '请先填写并保存接收邮箱' });
+    }
+    try {
+      const originUrl = req.headers.origin || `http://${req.headers.host || 'localhost'}`;
+      const result = await offlineNotifier.sendTestMail(user, settings.email, room, originUrl);
+      if (!result.ok) {
+        return sendJson(res, 400, { error: result.message });
+      }
+      return sendJson(res, 200, result);
+    } catch (err) {
+      return sendJson(res, 502, { error: `测试邮件发送失败：${err.message}` });
+    }
   }
 
   // Update my member status / name
@@ -927,6 +1008,16 @@ async function handleApi(req, res, urlObj) {
       cards: listCards(user.room_id),
       activity
     });
+    if (activity?.target_member_ids?.length) {
+      offlineNotifier.enqueue(user.room_id, activity.target_member_ids, {
+        category: '新需求派发',
+        summary: activity.summary,
+        detail: card.description ? card.description.slice(0, 140) : '',
+        cardId: card.id,
+        actorName: user.name,
+        createdAt: activity.created_at
+      });
+    }
     return sendJson(res, 201, { card, activity });
   }
 
@@ -982,6 +1073,16 @@ async function handleApi(req, res, urlObj) {
         cards: listCards(user.room_id),
         activity: result.activity
       });
+      if (result.activity?.target_member_ids?.length) {
+        offlineNotifier.enqueue(user.room_id, result.activity.target_member_ids, {
+          category: '待你验收',
+          summary: result.activity.summary,
+          detail: String(body.note || '').trim().slice(0, 140),
+          cardId: result.card.id,
+          actorName: user.name,
+          createdAt: result.activity.created_at
+        });
+      }
       return sendJson(res, 200, result);
     }
 
@@ -1007,6 +1108,16 @@ async function handleApi(req, res, urlObj) {
         cards: listCards(user.room_id),
         activity: result.activity
       });
+      if (decision === 'reject' && result.activity?.target_member_ids?.length) {
+        offlineNotifier.enqueue(user.room_id, result.activity.target_member_ids, {
+          category: '退回修改',
+          summary: result.activity.summary,
+          detail: String(body.note || '').trim().slice(0, 140),
+          cardId: result.card.id,
+          actorName: user.name,
+          createdAt: result.activity.created_at
+        });
+      }
       return sendJson(res, 200, result);
     }
 
@@ -1103,6 +1214,16 @@ async function handleApi(req, res, urlObj) {
         cards: listCards(user.room_id),
         activity: result.activity
       });
+      if (result.activity?.target_member_ids?.length) {
+        offlineNotifier.enqueue(user.room_id, result.activity.target_member_ids, {
+          category: '任务转派',
+          summary: result.activity.summary,
+          detail: String(body.note || '').trim().slice(0, 140),
+          cardId: result.card.id,
+          actorName: user.name,
+          createdAt: result.activity.created_at
+        });
+      }
       return sendJson(res, 200, result);
     }
 
@@ -1122,6 +1243,17 @@ async function handleApi(req, res, urlObj) {
         cards: listCards(user.room_id),
         activity: result.activity
       });
+      const mentionedIds = parseMentionedMemberIds(user.room_id, content).filter((id) => id !== user.id);
+      if (mentionedIds.length) {
+        offlineNotifier.enqueue(user.room_id, mentionedIds, {
+          category: '任务 @提及',
+          summary: `${user.name} 在「${result.card.title}」中提到了你`,
+          detail: content.slice(0, 140),
+          cardId: result.card.id,
+          actorName: user.name,
+          createdAt: result.activity?.created_at || Date.now()
+        });
+      }
       return sendJson(res, 201, result);
     }
   }
@@ -1292,6 +1424,31 @@ async function handleApi(req, res, urlObj) {
       kind: access.kind,
       message
     });
+    if (access.kind === 'dm') {
+      const peerId = access.memberIds.find((id) => id !== user.id);
+      if (peerId) {
+        offlineNotifier.enqueue(user.room_id, [peerId], {
+          category: '私聊消息',
+          summary: `${user.name} 发来一条私聊消息`,
+          detail: content ? content.slice(0, 140) : '[图片]',
+          cardId: null,
+          actorName: user.name,
+          createdAt: message.created_at
+        });
+      }
+    } else if (access.kind === 'group' && content) {
+      const mentionedIds = parseMentionedMemberIds(user.room_id, content).filter((id) => id !== user.id);
+      if (mentionedIds.length) {
+        offlineNotifier.enqueue(user.room_id, mentionedIds, {
+          category: '群聊 @提及',
+          summary: `${user.name} 在全队大群中提到了你`,
+          detail: content.slice(0, 140),
+          cardId: null,
+          actorName: user.name,
+          createdAt: message.created_at
+        });
+      }
+    }
     return sendJson(res, 201, {
       message,
       chatUnread: getChatUnreadSummary(user.room_id, user.id)

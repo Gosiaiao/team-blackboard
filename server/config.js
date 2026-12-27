@@ -48,6 +48,22 @@ export const ADMIN_TOKEN_SECRET = process.env.ADMIN_TOKEN_SECRET || `blackboard-
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100MB
 export const CORS_ALLOWED_ORIGINS = String(process.env.CORS_ALLOWED_ORIGINS ?? '*').trim();
 
+// Offline email notifications (zero-dependency: SMTP / Resend / local log)
+export const MAIL_OUTBOX_LOG = path.join(DATA_DIR, 'mail-outbox.log');
+export const MAIL_PROVIDER = String(process.env.MAIL_PROVIDER || 'auto').trim().toLowerCase();
+export const SMTP_HOST = String(process.env.SMTP_HOST || '').trim();
+export const SMTP_PORT = Number(process.env.SMTP_PORT || 465);
+export const SMTP_SECURE = process.env.SMTP_SECURE !== undefined && process.env.SMTP_SECURE !== ''
+  ? String(process.env.SMTP_SECURE).trim().toLowerCase() === 'true'
+  : SMTP_PORT === 465;
+export const SMTP_USER = String(process.env.SMTP_USER || '').trim();
+export const SMTP_PASS = String(process.env.SMTP_PASS || '').trim();
+export const RESEND_API_KEY = String(process.env.RESEND_API_KEY || '').trim();
+export const MAIL_FROM = String(process.env.MAIL_FROM || SMTP_USER || 'team-blackboard@localhost').trim();
+export const APP_PUBLIC_URL = String(process.env.APP_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+export const MAIL_OFFLINE_GRACE_MS = Math.max(0, Number(process.env.MAIL_OFFLINE_GRACE_MS ?? 30000));
+export const MAIL_BATCH_WINDOW_MS = Math.max(0, Number(process.env.MAIL_BATCH_WINDOW_MS ?? 180000));
+
 export const ALLOWED_FILE_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',

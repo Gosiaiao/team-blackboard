@@ -53,7 +53,14 @@ async function handleOpenCard(a) {
           <span class="solid-tag">DISPATCH</span>
           <h2>通知</h2>
         </div>
-        <div class="drawer-head-right">
+        <div class="drawer-head-right" style="display:flex;align-items:center;gap:6px;">
+          <button
+            type="button"
+            class="btn-secondary btn-sm"
+            @click="props.store.openMailModal()"
+          >
+            邮箱提醒
+          </button>
           <button
             id="btn-close-activity"
             type="button"

@@ -518,6 +518,153 @@
   }
 }
 
+/* ========== Offline Email Notification Settings ========== */
+.mail-topbar-btn {
+  position: relative;
+}
+
+.mail-active-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--lime-ink);
+  box-shadow: 0 0 0 1.5px var(--card);
+}
+
+.mail-modal-card {
+  max-width: 520px;
+}
+
+.mail-status-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--faint);
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-bottom: 14px;
+  line-height: 1.4;
+}
+
+.mail-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--mute);
+}
+
+.mail-status-pill.is-ok {
+  border-color: var(--lime-ink);
+  color: var(--lime-ink);
+}
+
+.mail-status-pill.is-ok .mail-status-dot {
+  background: var(--lime-ink);
+}
+
+.mail-status-pill.is-log {
+  border-color: var(--orange);
+  color: var(--ink);
+}
+
+.mail-status-pill.is-log .mail-status-dot {
+  background: var(--orange);
+}
+
+.mail-toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--faint);
+  margin: 12px 0;
+  cursor: pointer;
+}
+
+.mail-toggle-row input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  accent-color: var(--orange);
+  flex-shrink: 0;
+}
+
+.mail-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+}
+
+.mail-toggle-text span {
+  font-size: 12px;
+  color: var(--mute);
+  line-height: 1.45;
+}
+
+.mail-rules-box {
+  border: 1px solid var(--faint);
+  border-left: 3px solid var(--orange);
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+.mail-rules-title {
+  font-weight: 700;
+  margin-bottom: 6px;
+  color: var(--ink);
+}
+
+.mail-rules-box ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.mail-rules-box li + li {
+  margin-top: 3px;
+}
+
+.mail-feedback {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--lime-ink);
+  color: var(--lime-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.mail-modal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 0;
+}
+
+.mail-foot-right {
+  display: flex;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .mail-modal-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mail-foot-right {
+    justify-content: flex-end;
+  }
+}
+
 /* ========== Hidden Room Lookup & Isolated Admin Styles ========== */
 .room-lookup-status {
   margin-top: 6px;

@@ -52,6 +52,8 @@ export function initDb() {
       role TEXT NOT NULL,
       name TEXT NOT NULL,
       password_hash TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      email_notify INTEGER NOT NULL DEFAULT 0,
       state TEXT NOT NULL DEFAULT 'working',
       today_focus TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL,
@@ -168,6 +170,12 @@ function migrateSchemaIfNeeded() {
   }
   if (memberCols.length && !memberCols.includes('room_id')) {
     db.exec(`ALTER TABLE members ADD COLUMN room_id TEXT NOT NULL DEFAULT ''`);
+  }
+  if (memberCols.length && !memberCols.includes('email')) {
+    db.exec(`ALTER TABLE members ADD COLUMN email TEXT NOT NULL DEFAULT ''`);
+  }
+  if (memberCols.length && !memberCols.includes('email_notify')) {
+    db.exec(`ALTER TABLE members ADD COLUMN email_notify INTEGER NOT NULL DEFAULT 0`);
   }
 
   for (const tbl of ['cards', 'activities', 'chat_messages']) {
@@ -554,6 +562,51 @@ export function setMemberPasswordHash(memberId, passwordHash) {
     memberId
   );
   return getMemberById(memberId);
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function getMemberMailSettings(memberId) {
+  if (!memberId) return null;
+  const row = db.prepare(`SELECT email, email_notify FROM members WHERE id = ?`).get(memberId);
+  if (!row) return null;
+  return {
+    email: String(row.email || ''),
+    email_notify: Boolean(row.email_notify)
+  };
+}
+
+export function updateMemberMailSettings(memberId, { email, email_notify }) {
+  const existing = getMemberMailSettings(memberId);
+  if (!existing) return null;
+
+  const cleanEmail = email !== undefined ? String(email || '').trim().toLowerCase().slice(0, 120) : existing.email;
+  if (cleanEmail && !EMAIL_RE.test(cleanEmail)) {
+    return { error: '请输入有效的邮箱地址' };
+  }
+  const nextNotify = email_notify !== undefined ? Boolean(email_notify) : existing.email_notify;
+  if (nextNotify && !cleanEmail) {
+    return { error: '开启离线提醒前请先填写接收邮箱' };
+  }
+
+  db.prepare(`UPDATE members SET email = ?, email_notify = ?, updated_at = ? WHERE id = ?`).run(
+    cleanEmail,
+    nextNotify ? 1 : 0,
+    Date.now(),
+    memberId
+  );
+  return { settings: getMemberMailSettings(memberId) };
+}
+
+export function getMembersMailTargets(roomId, memberIds = []) {
+  const uniqueIds = [...new Set(memberIds.filter(Boolean).map(String))];
+  if (!roomId || !uniqueIds.length) return [];
+  const placeholders = uniqueIds.map(() => '?').join(',');
+  return db.prepare(`
+    SELECT id, room_id, role, name, email
+    FROM members
+    WHERE room_id = ? AND email != '' AND email_notify = 1 AND id IN (${placeholders})
+  `).all(roomId, ...uniqueIds);
 }
 
 export function getMembersByRole(roomId, role) {

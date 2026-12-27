@@ -5,6 +5,7 @@ data/*.db-shm
 data/*.db-wal
 data/passcode.txt
 data/admin-key.txt
+data/mail-outbox.log
 data/uploads/*
 !data/uploads/.gitkeep
 .env

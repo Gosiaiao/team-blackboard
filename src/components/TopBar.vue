@@ -102,6 +102,17 @@ function handleIdentityClick() {
         <span class="btn-label">提需求</span>
       </button>
       <button
+        id="btn-mail-settings"
+        type="button"
+        class="btn-square-icon mail-topbar-btn"
+        :title="props.store.state.myMailEnabled ? '离线邮箱提醒（已开启）' : '离线邮箱提醒设置'"
+        aria-label="离线邮箱提醒"
+        @click="props.store.openMailModal()"
+      >
+        <svg class="i"><use href="#i-mail" /></svg>
+        <span v-if="props.store.state.myMailEnabled" class="mail-active-dot" aria-hidden="true"></span>
+      </button>
+      <button
         id="btn-activity"
         type="button"
         class="btn-square-icon"

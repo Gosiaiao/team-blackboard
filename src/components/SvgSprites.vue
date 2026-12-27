@@ -2,6 +2,7 @@
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0v5l2 3H4l2-3V8Z" /><path d="M10 19a2 2 0 0 0 4 0" /></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" /><path d="M3 7l9 6 9-6" /></symbol>
     <symbol id="i-switch" viewBox="0 0 24 24"><path d="M16 4l4 4-4 4M20 8H4M8 20l-4-4 4-4M4 16h16" /></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" /><circle cx="9" cy="10" r="1.5" /><path d="M21 16l-5-5-5 5-3-3-5 5" /></symbol>

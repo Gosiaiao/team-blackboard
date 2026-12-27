@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS bb_members (
   role TEXT NOT NULL,
   name TEXT NOT NULL,
   password_hash TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  email_notify BOOLEAN NOT NULL DEFAULT FALSE,
   state TEXT NOT NULL DEFAULT 'working',
   today_focus TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL,
@@ -766,6 +768,7 @@ BEGIN
   RETURN jsonb_build_object(
     'room', jsonb_build_object('id', v_r.id, 'name', v_r.name),
     'user', jsonb_build_object('id', v_m.id, 'room_id', v_m.room_id, 'role', v_m.role, 'name', v_m.name),
+    'myMailEnabled', v_m.email_notify,
     'members', bb_list_members_json(v_m.room_id),
     'cards', bb_list_cards_json(v_m.room_id),
     'activities', COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id DESC) FROM (SELECT * FROM bb_activities WHERE room_id = v_m.room_id ORDER BY id DESC LIMIT 50) t), '[]'::jsonb),
@@ -1142,6 +1145,32 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION bb_mail_settings(p_token TEXT, p_action TEXT DEFAULT 'get', p_email TEXT DEFAULT NULL, p_notify BOOLEAN DEFAULT NULL) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions AS $$
+DECLARE
+  v_m bb_members%ROWTYPE := bb_require_member(p_token);
+  v_email TEXT;
+  v_notify BOOLEAN;
+BEGIN
+  IF p_action = 'set' THEN
+    v_email := left(lower(trim(COALESCE(p_email, ''))), 120);
+    v_notify := COALESCE(p_notify, false);
+    IF v_email <> '' AND v_email !~ '^[^\s@]+@[^\s@]+\.[^\s@]{2,}$' THEN
+      RAISE EXCEPTION '请输入有效的邮箱地址';
+    END IF;
+    IF v_notify AND v_email = '' THEN
+      RAISE EXCEPTION '开启离线提醒前请先填写接收邮箱';
+    END IF;
+    UPDATE bb_members SET email = v_email, email_notify = v_notify, updated_at = bb_now_ms() WHERE id = v_m.id RETURNING * INTO v_m;
+  END IF;
+  RETURN jsonb_build_object(
+    'email', v_m.email,
+    'email_notify', v_m.email_notify,
+    'mailService', jsonb_build_object('provider', 'off', 'configured', false, 'batchWindowMs', 180000, 'offlineGraceMs', 30000)
+  );
+END;
+$$;
+
 -- 9. 授权给 Supabase anon / authenticated 角色执行 RPC
 GRANT EXECUTE ON FUNCTION bb_ping() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION bb_lookup_room(TEXT) TO anon, authenticated;
@@ -1174,3 +1203,4 @@ GRANT EXECUTE ON FUNCTION bb_mark_notifications_read(TEXT) TO anon, authenticate
 GRANT EXECUTE ON FUNCTION bb_list_chat(TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION bb_send_chat(TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION bb_mark_chat_read(TEXT, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION bb_mail_settings(TEXT, TEXT, TEXT, BOOLEAN) TO anon, authenticated;

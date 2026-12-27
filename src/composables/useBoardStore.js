@@ -123,7 +123,14 @@ function createStoreInstance(demoMode) {
 
     activeCard: null,
     isCreateModalOpen: false,
+    isMailModalOpen: false,
     isActivityDrawerOpen: false,
+    myMailEnabled: false,
+    mailSettings: {
+      email: '',
+      email_notify: false,
+      mailService: null
+    },
     activityTab: 'mentions',
     lightbox: { open: false, url: '', caption: '' },
     filter: {
@@ -190,6 +197,107 @@ function createStoreInstance(demoMode) {
     state.isActivityDrawerOpen = false;
   }
 
+  function closeMailModal() {
+    state.isMailModalOpen = false;
+  }
+
+  async function openMailModal() {
+    state.isMailModalOpen = true;
+    if (demoMode) {
+      if (!state.mailSettings.mailService) {
+        state.mailSettings.mailService = {
+          provider: 'log',
+          configured: false,
+          batchWindowMs: 180000,
+          offlineGraceMs: 30000
+        };
+      }
+      return;
+    }
+    const sb = getSupabase();
+    if (sb) {
+      try {
+        const data = await sb.getMailSettings(state.token);
+        state.mailSettings = {
+          email: data.email || '',
+          email_notify: Boolean(data.email_notify),
+          mailService: data.mailService || { provider: 'off', configured: false, batchWindowMs: 180000, offlineGraceMs: 30000 }
+        };
+        state.myMailEnabled = Boolean(data.email_notify);
+      } catch (err) {
+        showToast(err.message);
+      }
+      return;
+    }
+    try {
+      const data = await api('/api/members/me/mail');
+      state.mailSettings = {
+        email: data.email || '',
+        email_notify: Boolean(data.email_notify),
+        mailService: data.mailService || null
+      };
+      state.myMailEnabled = Boolean(data.email_notify);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function saveMailSettings({ email, email_notify }) {
+    if (demoMode) {
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+        throw new Error('请输入有效的邮箱地址');
+      }
+      if (email_notify && !cleanEmail) {
+        throw new Error('开启离线提醒前请先填写接收邮箱');
+      }
+      state.mailSettings = {
+        ...state.mailSettings,
+        email: cleanEmail,
+        email_notify: Boolean(email_notify)
+      };
+      state.myMailEnabled = Boolean(email_notify);
+      return state.mailSettings;
+    }
+    const sb = getSupabase();
+    if (sb) {
+      const data = await sb.saveMailSettings(state.token, { email, email_notify });
+      state.mailSettings = {
+        email: data.email || '',
+        email_notify: Boolean(data.email_notify),
+        mailService: data.mailService || { provider: 'off', configured: false, batchWindowMs: 180000, offlineGraceMs: 30000 }
+      };
+      state.myMailEnabled = Boolean(data.email_notify);
+      return state.mailSettings;
+    }
+    const data = await api('/api/members/me/mail', {
+      method: 'PATCH',
+      json: { email, email_notify }
+    });
+    state.mailSettings = {
+      email: data.email || '',
+      email_notify: Boolean(data.email_notify),
+      mailService: data.mailService || null
+    };
+    state.myMailEnabled = Boolean(data.email_notify);
+    return state.mailSettings;
+  }
+
+  async function sendTestEmail() {
+    if (demoMode) {
+      return {
+        ok: true,
+        provider: 'demo',
+        to: state.mailSettings.email,
+        message: '演示沙盒模式不发起真实发信请求'
+      };
+    }
+    if (getSupabase()) {
+      throw new Error('BYO Supabase 纯前端模式不包含后端 SMTP 服务，如需发邮件请接入自托管后端（方案 C）');
+    }
+    return api('/api/members/me/mail/test', { method: 'POST' });
+  }
+
   async function api(url, options = {}) {
     if (demoMode) {
       throw new Error('演示沙盒不发起后端请求');
@@ -245,11 +353,11 @@ function createStoreInstance(demoMode) {
 
   async function lookupRoom(code) {
     const clean = String(code || '').trim();
-    if (!clean) return { room: null, matched_by: null };
+    if (!clean) return null;
     const sb = getSupabase();
     if (sb) return sb.lookupRoom(clean);
     const data = await api(`/api/rooms/lookup?code=${encodeURIComponent(clean)}`);
-    return { room: data.room || null, matched_by: data.matched_by || 'id' };
+    return data.room || null;
   }
 
   async function checkMemberStatus(roomId, name) {
@@ -269,6 +377,7 @@ function createStoreInstance(demoMode) {
     const data = sb ? await sb.getState(state.token) : await api('/api/state');
     state.room = data.room || null;
     state.user = data.user;
+    state.myMailEnabled = Boolean(data.myMailEnabled);
     state.members = data.members || [];
     state.cards = (data.cards || []).map(normalizeCardAssets);
     state.activities = data.activities || [];
@@ -482,8 +591,11 @@ function createStoreInstance(demoMode) {
     state.activeTeamMobileRole = null;
     state.pendingChatImageUrl = null;
     state.pendingCommentImageUrl = null;
+    state.myMailEnabled = false;
+    state.mailSettings = { email: '', email_notify: false, mailService: null };
     state.selectedAuthRoomId = safeGetStorage(LAST_ROOM_KEY, '');
     state.initialized = false;
+    closeMailModal();
     closeDetailDrawer();
     closeActivityDrawer();
   }
@@ -509,6 +621,9 @@ function createStoreInstance(demoMode) {
     state.pendingChatImageUrl = null;
     state.pendingCommentImageUrl = null;
     safeRemoveStorage(TOKEN_KEY);
+    state.myMailEnabled = false;
+    state.mailSettings = { email: '', email_notify: false, mailService: null };
+    closeMailModal();
     closeDetailDrawer();
     closeActivityDrawer();
     fetchMeta();
@@ -770,6 +885,10 @@ function createStoreInstance(demoMode) {
     closeDetailDrawer,
     closeActivityDrawer,
     openActivityDrawer,
+    openMailModal,
+    closeMailModal,
+    saveMailSettings,
+    sendTestEmail,
     init,
     fetchMeta,
     lookupRoom,
